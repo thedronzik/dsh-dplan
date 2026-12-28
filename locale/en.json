@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Dsh-dplan",
+    "description": "Functional roadmap planning, status tracking, and autonomous dspec feature orchestration.",
+    "detail": "docs/DETAIL.md"
+  }
+}

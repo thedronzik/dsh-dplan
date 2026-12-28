@@ -1,0 +1,11 @@
+.idea/
+.openidea/
+node_modules/
+*.log
+*.iml
+
+# Локальные артефакты работы плагина в этом репозитории
+.dspec/
+.dplan/
+context/
+docs/plan/

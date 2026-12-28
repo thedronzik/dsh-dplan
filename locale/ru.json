@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Dsh-dplan",
+    "description": "Функциональный план, статусы и автономная оркестрация фич через dspec.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="230" viewBox="0 0 1120 230" role="img" aria-label="Палитра статусов dplane: done, running, next, queue">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="1" stop-color="#13233f"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity="0.035"/>
+    </pattern>
+  </defs>
+  <rect width="1120" height="230" rx="20" fill="url(#bg)"/>
+  <rect width="1120" height="230" rx="20" fill="url(#grid)"/>
+
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif">
+    <!-- done -->
+    <g transform="translate(40 36)">
+      <rect width="240" height="46" rx="23" fill="#0f2f2a" stroke="#2f7d6b" stroke-width="1.5"/>
+      <path d="M20 23 l6 7 l11 -13" fill="none" stroke="#9ff0d6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="50" y="28" font-size="14" fill="#9ff0d6">done</text>
+      <text x="222" y="28" font-size="11.5" fill="#7fd9c2" text-anchor="end">F-01</text>
+      <text x="0" y="74" font-size="11" fill="#8fa3c4">заливка #0f2f2a</text>
+      <text x="0" y="92" font-size="11" fill="#8fa3c4">рамка #2f7d6b · текст #9ff0d6</text>
+      <text x="0" y="110" font-size="11" fill="#5f7396">ветка #2f9c8a</text>
+    </g>
+    <!-- running -->
+    <g transform="translate(300 36)">
+      <rect width="240" height="46" rx="23" fill="#12294a" stroke="#4c74b8" stroke-width="1.5"/>
+      <path d="M18 13 L29 23 L18 33 Z" fill="#5b8cff" stroke="#5b8cff" stroke-width="2" stroke-linejoin="round"/>
+      <text x="50" y="28" font-size="14" fill="#cfe0ff">running</text>
+      <text x="222" y="28" font-size="11.5" fill="#8fb3ff" text-anchor="end">F-02</text>
+      <text x="0" y="74" font-size="11" fill="#8fa3c4">заливка #12294a</text>
+      <text x="0" y="92" font-size="11" fill="#8fa3c4">рамка #4c74b8 · текст #cfe0ff</text>
+      <text x="0" y="110" font-size="11" fill="#5f7396">ветка #5b8cff</text>
+    </g>
+    <!-- next -->
+    <g transform="translate(560 36)">
+      <rect width="240" height="46" rx="23" fill="#1c2438" stroke="#ffb454" stroke-width="1.5"/>
+      <path d="M18 13 L29 23 L18 33 Z" fill="#ffb454" stroke="#ffb454" stroke-width="2" stroke-linejoin="round"/>
+      <text x="50" y="28" font-size="14" fill="#ffe0b3">next</text>
+      <text x="222" y="28" font-size="11.5" fill="#ffca7a" text-anchor="end">F-03</text>
+      <text x="0" y="74" font-size="11" fill="#8fa3c4">заливка #1c2438</text>
+      <text x="0" y="92" font-size="11" fill="#8fa3c4">рамка #ffb454 · текст #ffe0b3</text>
+      <text x="0" y="110" font-size="11" fill="#5f7396">ветка #ffb454</text>
+    </g>
+    <!-- queue -->
+    <g transform="translate(820 36)">
+      <rect width="240" height="46" rx="23" fill="#101b31" stroke="#2a3f66" stroke-width="1.5"/>
+      <circle cx="28" cy="23" r="6" fill="none" stroke="#3a557f" stroke-width="2.2"/>
+      <text x="50" y="28" font-size="14" fill="#8fa3c4">queue</text>
+      <text x="222" y="28" font-size="11.5" fill="#6f86ad" text-anchor="end">F-04</text>
+      <text x="0" y="74" font-size="11" fill="#8fa3c4">заливка #101b31</text>
+      <text x="0" y="92" font-size="11" fill="#8fa3c4">рамка #2a3f66 · текст #8fa3c4</text>
+      <text x="0" y="110" font-size="11" fill="#5f7396">ветка #2a3f66, пунктир</text>
+    </g>
+    <text x="40" y="200" font-size="12" fill="#5f7396">Порядок в списке: done → running → next → queue. Янтарь — только next и запуск; синий — только running; бирюза — done.</text>
+  </g>
+</svg>

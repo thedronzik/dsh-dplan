@@ -1,0 +1,6 @@
+- insert:
+    - id: dsh-dplan
+      name: dsh-dplan
+      config:
+        planDir: docs/plan
+        specsDir: context/spec

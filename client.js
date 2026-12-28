@@ -1,0 +1,153 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-dplan',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    const css = `
+      .dsh-dplan-chip{border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary);border:0;cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:3px 6px;font:inherit;font-size:12px;line-height:20px}
+      @media (hover:hover){.dsh-dplan-chip:hover{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}}
+      .dsh-dplan-chip:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-alias-brand-primary);outline-offset:2px}
+      .dsh-dplan-pop{position:absolute;bottom:calc(100% + 8px);left:0;z-index:1000;width:290px;box-sizing:border-box;padding:12px;border-radius:10px;background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 6px 20px rgba(0,0,0,.22);font:13px/1.4 system-ui,sans-serif}
+      .dsh-dplan-row{display:flex;align-items:center;gap:8px;min-width:0}
+      .dsh-dplan-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .dsh-dplan-muted{color:var(--dsw-alias-label-secondary);font-size:12px}
+      .dsh-dplan-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+      .dsh-dplan-btn{border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);padding:4px 8px;cursor:pointer;font:inherit;font-size:12px}
+      .dsh-dplan-btn:hover{background:var(--dsw-alias-bg-layer-2)}
+      .dsh-dplan-auto{animation:dsh-dplan-pulse 1.4s ease-in-out infinite}
+      @keyframes dsh-dplan-pulse{0%,100%{opacity:1}50%{opacity:.4}}
+      @media (prefers-reduced-motion: reduce){.dsh-dplan-auto{animation:none}}
+    `
+
+    function Ring({ done, total }) {
+      const r = 7
+      const c = 2 * Math.PI * r
+      const ratio = total > 0 ? Math.max(0, Math.min(1, done / total)) : 0
+      return h('svg', { width: 20, height: 20, viewBox: '0 0 20 20', 'aria-hidden': true },
+        h('circle', { cx: 10, cy: 10, r, fill: 'none', stroke: 'var(--dsw-alias-border-l2)', strokeWidth: 2 }),
+        h('circle', {
+          cx: 10, cy: 10, r, fill: 'none', stroke: 'var(--dsw-alias-brand-primary)', strokeWidth: 2,
+          strokeDasharray: `${c * ratio} ${c}`, strokeLinecap: 'round', transform: 'rotate(-90 10 10)',
+        }),
+      )
+    }
+
+    function HandIcon() {
+      return h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': true },
+        h('path', {
+          fill: 'var(--dsw-alias-state-success-primary)',
+          d: 'M8 11V5a1.5 1.5 0 0 1 3 0v5h1V4a1.5 1.5 0 0 1 3 0v6h1V6a1.5 1.5 0 0 1 3 0v8.5c0 4-2.6 6.5-6.4 6.5h-1.1c-2 0-3.6-.8-4.8-2.3L4 14.5a1.5 1.5 0 0 1 2.3-1.9L8 14v-3z',
+        }),
+      )
+    }
+
+    function AutoIcon({ active }) {
+      return h('svg', {
+        width: 17, height: 17, viewBox: '0 0 24 24', 'aria-hidden': true,
+        className: active ? 'dsh-dplan-auto' : undefined,
+      },
+        h('path', { fill: 'var(--dsw-alias-state-error-primary)', d: 'M12 3 4 7v5c0 5 3.4 8.3 8 9.5 4.6-1.2 8-4.5 8-9.5V7l-8-4zm-3 7h6v2H9v-2zm0 4h6v2H9v-2z' }),
+      )
+    }
+
+    function Chip(props) {
+      const sessionId = String(props.sessionId ?? '')
+      const [snap, setSnap] = React.useState(null)
+      const [open, setOpen] = React.useState(false)
+      React.useEffect(() => {
+        let alive = true
+        let controller = null
+        const load = async () => {
+          if (sessionId === '') return
+          controller?.abort()
+          controller = new AbortController()
+          try {
+            const response = await fetch(`/dplan/api?sessionId=${encodeURIComponent(sessionId)}`, { signal: controller.signal })
+            const json = await response.json()
+            if (alive) setSnap(json?.payload ?? { bound: false })
+          } catch {
+            // Keep the last snapshot on a transient network error.
+          }
+        }
+        load()
+        const timer = setInterval(load, 5000)
+        return () => { alive = false; clearInterval(timer); controller?.abort() }
+      }, [sessionId])
+
+      if (!snap?.bound) return null
+      const progress = snap.progress ?? { done: 0, total: 0, percent: null }
+      const auto = snap.mode === 'auto'
+      const waiting = Number(snap.waitingHuman ?? 0)
+      const modeLabel = auto ? 'авторежим' : 'ручной режим'
+      const progressLabel = progress.total > 0 ? `${progress.done}/${progress.total}, ${progress.percent ?? 0}%` : 'фич пока нет'
+      const label = `dsh-dplan: план P${snap.planId} «${snap.title ?? ''}», ${progressLabel}, ${modeLabel}${waiting > 0 ? `, ждут человека: ${waiting}` : ''}`
+      const run = (line) => {
+        const actions = props.inputActions
+        if (actions?.setDraft && actions?.submit) {
+          actions.setDraft(line)
+          actions.submit()
+          setOpen(false)
+          setTimeout(() => {
+            fetch(`/dplan/api?sessionId=${encodeURIComponent(sessionId)}`).then((r) => r.json()).then((j) => setSnap(j?.payload ?? snap)).catch(() => {})
+          }, 700)
+        }
+      }
+
+      return h('div', { style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
+        h('button', {
+          type: 'button', className: 'dsh-dplan-chip', title: label, 'aria-label': label,
+          'aria-expanded': open, 'aria-haspopup': 'dialog', onClick: () => setOpen(!open),
+        },
+          h(Ring, { done: progress.done, total: progress.total }),
+          h('span', null, `P${snap.planId}`),
+          progress.total > 0 ? h('span', { className: 'dsh-dplan-muted' }, `${progress.done}/${progress.total}`) : null,
+          auto ? h(AutoIcon, { active: true }) : h(HandIcon, null),
+          waiting > 0 ? h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontWeight: 700 } }, `!${waiting}`) : null,
+        ),
+        open ? h('div', { className: 'dsh-dplan-pop', role: 'dialog', 'aria-label': 'План dsh-dplan' },
+          h('div', { className: 'dsh-dplan-row' },
+            h('span', { className: 'dsh-dplan-title' }, `P${snap.planId} · ${snap.title ?? ''}`),
+            auto ? h(AutoIcon, { active: true }) : h(HandIcon, null),
+          ),
+          h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
+            `${progressLabel} · ${modeLabel}${snap.approved === false ? ' · план не одобрен' : ''}`),
+          h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
+            `Очередь: ${snap.queue ?? 0}${waiting > 0 ? ` · ждут человека: ${waiting}` : ''}`),
+          h('div', { className: 'dsh-dplan-actions' },
+            h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan status') }, 'Статус'),
+            auto
+              ? h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan manual') }, 'Ручной режим')
+              : h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan auto') }, 'Авто'),
+          ),
+        ) : null,
+      )
+    }
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return () => {}
+          let owned = false
+          if (!document.getElementById('dsh-dplan-chip-css')) {
+            const style = document.createElement('style')
+            style.id = 'dsh-dplan-chip-css'
+            style.textContent = css
+            document.head.appendChild(style)
+            owned = true
+          }
+          return () => {
+            if (owned) document.getElementById('dsh-dplan-chip-css')?.remove()
+          }
+        }, 'dsh-dplan: chip styles')
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'dsh-dplan-status',
+          order: 7,
+        }, Chip))
+      },
+      __chip: { Ring, HandIcon, AutoIcon },
+    }
+  },
+})

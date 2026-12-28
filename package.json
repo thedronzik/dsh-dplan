@@ -1,0 +1,51 @@
+{
+  "name": "dsh-dplan",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Functional roadmap planning and dspec orchestration for DeepSeek Harness",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon-ui.svg",
+    "./icon.svg": "./icon.svg",
+    "./icon-ui.svg": "./icon-ui.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "client.js",
+    "locale",
+    "docs",
+    "assets",
+    "icon.svg",
+    "icon-ui.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "PLAN.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "release": "node scripts/release.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
