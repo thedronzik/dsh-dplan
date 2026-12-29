@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { readFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, readFile, rm } from 'node:fs/promises'
 import {
   approvalIsCurrent,
   bindSessionToPlan,
@@ -26,6 +27,10 @@ import {
   updatePlanMeta,
   removeFeature,
   markEditorInactiveForSession,
+  markClarificationsReviewed,
+  planReadiness,
+  recordDecision,
+  setOpenQuestions,
   appendDecision,
   validatePlan,
 } from './roadmap.js'
@@ -34,14 +39,15 @@ import {
   coarseFromStage,
   composeDspecNewCommand,
   isDirectory,
+  markerFeatureIds,
   readSessionPointer,
   statusesForPlan,
   specsRootOf,
 } from './dspec.js'
 import { Autopilot, recommendNext } from './autopilot.js'
 import { ORCHESTRATION_POLICY, PLANNING_POLICY, planningGuardReason } from './planning.js'
-import { exists, nowIso, readJson, relativeInside, safePart, writeJsonAtomic } from './util.js'
-import { withLock } from './lock.js'
+import { nowIso, readJson, readJsonStrict, relativeInside, safePart, writeJsonAtomic } from './util.js'
+import { withFileLock, withLock } from './lock.js'
 
 function resultInfo(result) {
   const value = result?.result ?? result
@@ -52,6 +58,29 @@ function resultInfo(result) {
 
 function sessionIdOf(agent) {
   return String(agent?.id ?? agent?.session?.id ?? agent?.session?.header?.id ?? '')
+}
+
+function managedMarkerPath(workspace, planDir, sessionId) {
+  return path.join(planRootOf(workspace, planDir), '.dplan', 'managed', `${safePart(sessionId)}.json`)
+}
+
+function hasSessionBindingSync(workspace, planDir, sessionId) {
+  if (!sessionId) return false
+  const file = path.join(planRootOf(workspace, planDir), '.dplan', 'sessions', `${safePart(sessionId)}.json`)
+  try {
+    return Boolean(JSON.parse(readFileSync(file, 'utf8'))?.planId)
+  } catch {
+    return false
+  }
+}
+
+function readManagedMarkerSync(workspace, planDir, sessionId) {
+  if (!sessionId) return null
+  try {
+    return JSON.parse(readFileSync(managedMarkerPath(workspace, planDir, sessionId), 'utf8'))
+  } catch {
+    return null
+  }
 }
 
 export class DplanService {
@@ -95,11 +124,7 @@ export class DplanService {
   async readBoundPlan(workspace, sessionId, options = {}) {
     const binding = await readSessionBinding(workspace, sessionId, { planDir: options.planDir ?? this.config.planDir })
     if (!binding) return null
-    try {
-      return await loadPlan(workspace, binding.planId, { planDir: options.planDir ?? this.config.planDir })
-    } catch {
-      return null
-    }
+    return loadPlan(workspace, binding.planId, { planDir: options.planDir ?? this.config.planDir })
   }
 
   async bindPlan(workspace, planId, sessionId, options = {}) {
@@ -109,13 +134,26 @@ export class DplanService {
   async startPlanning(agent, workspace, plan, topic = '', options = {}) {
     const sessionId = sessionIdOf(agent)
     const planDir = options.planDir ?? this.config.planDir
-    const current = await readEditorLock(workspace, planDir, plan)
-    if (current?.active === true && current.sessionId && current.sessionId !== sessionId) {
-      const live = this.ctx?.agents?.get?.(current.sessionId)
-      const active = live && this.ctx?.get?.('planMode')?.get?.(live)?.active === true
-      if (active) throw new Error(`план уже редактируется в сессии ${current.sessionId}`)
+    let acquired
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const current = await readEditorLock(workspace, planDir, plan)
+      if (current?.active === true && current.sessionId && current.sessionId !== sessionId) {
+        const live = this.ctx?.agents?.get?.(current.sessionId)
+        const state = live ? this.ctx?.get?.('planMode')?.get?.(live) : undefined
+        const active = state?.active === true || state?.pending === true
+        if (active) throw new Error(`план уже редактируется в сессии ${current.sessionId}`)
+      }
+      acquired = await acquireEditor(workspace, planDir, plan, sessionId, {
+        force: true,
+        expectedGeneration: current?.generation ?? 0,
+      })
+      if (acquired.ok || !acquired.retry) break
     }
-    await acquireEditor(workspace, planDir, plan, sessionId, { force: true })
+    if (!acquired?.ok) {
+      throw new Error(acquired?.current?.sessionId
+        ? `план уже редактируется в сессии ${acquired.current.sessionId}`
+        : 'не удалось захватить редакторство плана; повторите команду')
+    }
     await bindSessionToPlan(workspace, plan.id, sessionId, { planDir })
     const planMode = this.ctx?.get?.('planMode') ?? this.ctx?.planMode
     try {
@@ -125,6 +163,9 @@ export class DplanService {
       throw error
     }
     this.planningSessions.set(sessionId, { workspace, planId: plan.id, planDir })
+    const marker = managedMarkerPath(workspace, planDir, sessionId)
+    await mkdir(path.dirname(marker), { recursive: true })
+    await writeJsonAtomic(marker, { sessionId, planId: plan.id, workspace, planDir, startedAt: nowIso() })
     let topicWarning = ''
     if (topic.trim() !== '') {
       try {
@@ -153,6 +194,7 @@ export class DplanService {
       // mode service may be gone during teardown
     }
     this.planningSessions.delete(sessionId)
+    await rm(managedMarkerPath(workspace, planDir, sessionId), { force: true }).catch(() => {})
     if (planId) {
       try {
         const plan = await loadPlan(workspace, planId, { planDir })
@@ -167,6 +209,10 @@ export class DplanService {
   async handlePlanModeInactive(sessionId, workspace, options = {}) {
     const record = this.planningSessions.get(sessionId)
     this.planningSessions.delete(sessionId)
+    const planDir = record?.planDir ?? options.planDir ?? this.config.planDir
+    if (workspace) {
+      await rm(managedMarkerPath(workspace, planDir, sessionId), { force: true }).catch(() => {})
+    }
     if (record) {
       try {
         const plan = await loadPlan(record.workspace, record.planId, { planDir: record.planDir })
@@ -175,34 +221,75 @@ export class DplanService {
         // best effort cleanup
       }
     } else if (workspace) {
-      await markEditorInactiveForSession(workspace, options.planDir ?? this.config.planDir, sessionId)
+      await markEditorInactiveForSession(workspace, planDir, sessionId)
     }
   }
 
   isManagedPlanning(agent) {
     const sessionId = sessionIdOf(agent)
     const record = this.planningSessions.get(sessionId)
-    if (!record) return false
+    const workspace = this.workspaceOf(agent)
+    const marker = record ?? readManagedMarkerSync(workspace, this.config.planDir, sessionId)
+    if (!marker) return false
     const planMode = this.ctx?.get?.('planMode') ?? this.ctx?.planMode
     let active = true
     try {
       const state = planMode?.get?.(agent)
-      if (state && typeof state.active === 'boolean') active = state.active
+      if (state && typeof state === 'object') active = state.active === true || state.pending === true
     } catch {
       active = false
     }
     if (!active) {
       this.planningSessions.delete(sessionId)
+      const planDir = record?.planDir ?? this.config.planDir
+      rm(managedMarkerPath(workspace, planDir, sessionId), { force: true }).catch(() => {})
       return false
     }
     return true
+  }
+
+  managedRecordOf(agent) {
+    const sessionId = sessionIdOf(agent)
+    const record = this.planningSessions.get(sessionId)
+    if (record) return record
+    if (!agent) return null
+    const workspace = this.workspaceOf(agent)
+    const marker = readManagedMarkerSync(workspace, this.config.planDir, sessionId)
+    if (!marker?.planId) return null
+    return {
+      workspace,
+      planId: String(marker.planId),
+      planDir: typeof marker.planDir === 'string' ? marker.planDir : this.config.planDir,
+    }
   }
 
   guardTool(exec) {
     const agent = exec?.agent
     if (!agent || !this.isManagedPlanning(agent)) return undefined
     const name = exec?.name ?? exec?.definition?.name ?? ''
+    if (name === 'exit_plan_mode') {
+      const readiness = this.planReadinessSync(agent)
+      if (!readiness.ok) return `dsh-dplan: план не готов к Approve — ${readiness.error}`
+    }
     return planningGuardReason(name)
+  }
+
+  planReadinessSync(agent) {
+    const record = this.managedRecordOf(agent)
+    if (!record) return { ok: false, error: 'не найдено активное редакторство плана' }
+    try {
+      const root = planRootOf(record.workspace, record.planDir)
+      const registry = JSON.parse(readFileSync(path.join(root, 'plans.json'), 'utf8'))
+      const entry = registry.plans?.find((item) => item.id === record.planId)
+      if (!entry) return { ok: false, error: `план ${record.planId} не найден в реестре` }
+      const plan = JSON.parse(readFileSync(path.join(root, entry.dir, 'plan.json'), 'utf8'))
+      validatePlan(plan)
+      const readiness = planReadiness(plan)
+      if (readiness.ok) return { ok: true }
+      return { ok: false, error: readiness.errors.slice(0, 4).map((item) => item.message).join('; ') }
+    } catch (error) {
+      return { ok: false, error: `не удалось проверить готовность плана: ${error.message ?? String(error)}` }
+    }
   }
 
   orchestrationPrompt(agent) {
@@ -210,10 +297,9 @@ export class DplanService {
     const sessionId = sessionIdOf(agent)
     if (!sessionId) return ''
     const workspace = this.workspaceOf(agent)
+    const planDir = this.config.planDir
     try {
-      const bindingFile = path.join(planRootOf(workspace, this.config.planDir), '.dplan', 'sessions', `${safePart(sessionId)}.json`)
-      if (!exists(bindingFile)) return ''
-      // Prompt providers are synchronous; avoid disk reads here and use a cheap in-memory hint after a known binding.
+      if (!hasSessionBindingSync(workspace, planDir, sessionId)) return ''
       return this.promptHints?.get(sessionId) ?? ORCHESTRATION_POLICY
     } catch {
       return ''
@@ -224,7 +310,7 @@ export class DplanService {
     const agent = exec?.agent
     if (!agent) return
     const sessionId = sessionIdOf(agent)
-    const record = this.planningSessions.get(sessionId)
+    const record = this.managedRecordOf(agent)
     if (!record) return
     const name = exec?.name ?? exec?.definition?.name ?? ''
     if (name !== 'exit_plan_mode') return
@@ -237,8 +323,9 @@ export class DplanService {
     try {
       const plan = await loadPlan(record.workspace, record.planId, { planDir: record.planDir })
       if (plan.revision > 0) await setApprovedRevision(record.workspace, record.planId, plan.revision, { planDir: record.planDir })
-    } catch {
-      // approval remains unset; user can re-approve after fixing the plan
+    } catch (error) {
+      // The review window may have shown Approve, so make the refusal visible.
+      this.ctx?.logger?.warn?.('dsh-dplan: Approve не записан: %s', error?.message ?? String(error))
     }
   }
 
@@ -404,7 +491,7 @@ export class DplanService {
     const lines = [
       `План ${info.plan.id}-${info.plan.slug} — ${info.plan.title}`,
       `Одобрение: ${approvalIsCurrent(info.plan) ? `ревизия ${info.plan.approvedRevision}` : 'не одобрено или устарело'} (текущая ревизия ${info.plan.revision})`,
-      `Режим: ${auto.mode === 'auto' ? 'авто' : 'ручной'} · очередь: ${auto.queue.length} · ждут человека: ${Object.values(auto.runs).filter((r) => r?.state === 'waiting_human').length}`,
+      `Режим: ${auto.mode === 'auto' ? 'авто' : 'ручной'} · очередь: ${auto.queue.length} · ждут человека: ${Object.values(auto.runs).filter((r) => r?.state === 'waiting_human').length} · ошибок: ${Object.values(auto.runs).filter((r) => r?.state === 'error').length}${auto.pausedReason ? ` · пауза: ${auto.pausedReason}` : ''}`,
       `Прогресс: ${info.progress.done}/${info.progress.total}${info.progress.percent === null ? '' : ` (${info.progress.percent}%)`}`,
       '',
     ]
@@ -422,10 +509,10 @@ export class DplanService {
     const rec = recommendNext(info.plan, info.statuses)
     if (rec.feature) lines.push(`Рекомендация: ${rec.kind === 'start' ? '/dplan start' : 'продолжить'} ${rec.feature.id} — ${rec.feature.title} (${rec.reason}).`)
     else lines.push(`Рекомендация: ${rec.reason}.`)
-    const waiting = Object.entries(auto.runs).filter(([, run]) => run?.state === 'waiting_human')
+    const waiting = Object.entries(auto.runs).filter(([, run]) => run?.state === 'waiting_human' || run?.state === 'error')
     if (waiting.length > 0) {
-      lines.push('', 'Ожидают человека:')
-      for (const [id, run] of waiting) lines.push(`- ${id}: ${run.parkedReason || 'нужно решение'}`)
+      lines.push('', 'Ожидают человека или требуют внимания:')
+      for (const [id, run] of waiting) lines.push(`- ${id} [${run.state}]: ${run.parkedReason || 'нужно решение'}`)
     }
     if (auto.queue.length > 0) lines.push('', `Очередь новых запусков: ${auto.queue.join(', ')}`)
     return lines.join('\n')
@@ -453,12 +540,7 @@ export class DplanService {
 
   async resolvePlanForSession(workspace, sessionId, options = {}) {
     const planDir = options.planDir ?? this.config.planDir
-    let plan = await this.readBoundPlan(workspace, sessionId, { planDir })
-    if (!plan) {
-      const plans = await listPlans(workspace, { planDir })
-      if (plans.length === 1 && !plans[0].error) plan = await loadPlan(workspace, plans[0].id, { planDir })
-    }
-    return plan
+    return this.readBoundPlan(workspace, sessionId, { planDir })
   }
 
   async startNext(workspace, planId, options = {}) {
@@ -490,7 +572,7 @@ export class DplanService {
       return { ok: false, text: 'Запуск недоступен: в Host не найдены sessionController/commands/agents.' }
     }
     const launchesFile = path.join(planDirOf(workspace, planDir, plan), '.dplan', 'launches.json')
-    const launches = await readJson(launchesFile, {})
+    const launches = await readJsonStrict(launchesFile, {})
     let launch = launches[feature.id]
     if (!launch?.sessionId) {
       launch = { sessionId: `session-${randomUUID()}`, state: 'created', createdAt: nowIso() }
@@ -594,9 +676,12 @@ export class DplanService {
 
   async startFeature(workspace, planId, featureRef, options = {}) {
     const planDir = options.planDir ?? this.config.planDir
-    const idPart = String(featureRef)
-    return withLock(`launch:${path.resolve(workspace)}:${planDir}:${planId}:${idPart}`, () =>
-      this.launchFeatureLocked(workspace, planId, featureRef, options))
+    const plan = await loadPlan(workspace, planId, { planDir })
+    const canonicalId = resolveFeature(plan, featureRef).id
+    const planDirAbs = planDirOf(workspace, planDir, plan)
+    return withLock(`launch:${path.resolve(workspace)}:${planDir}:${planId}`, () =>
+      withFileLock(path.join(planDirAbs, '.dplan', 'locks', 'launch'), () =>
+        this.launchFeatureLocked(workspace, planId, canonicalId, options)))
   }
 
   async linkExisting(workspace, planId, featureRef, specDir, options = {}) {
@@ -608,6 +693,16 @@ export class DplanService {
     const insideRoot = relativeInside(root, absolute)
     const rel = relativeInside(workspace, absolute)
     if (!rel || !insideRoot || !await isDirectory(absolute)) throw new Error(`каталог спеки не найден внутри ${this.config.specsDir}: ${specDir}`)
+    try {
+      const requestText = await readFile(path.join(absolute, 'request.md'), 'utf8')
+      const markers = [...new Set(markerFeatureIds(requestText))]
+      const foreign = markers.filter((id) => id !== feature.id)
+      if (foreign.length > 0) {
+        throw new Error(`спека ${rel} помечена для других фич: ${foreign.join(', ')}`)
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
     await this.assertSpecAvailable(workspace, plan.id, rel, { planDir })
     let sessionId = ''
     const sessionsDir = path.resolve(workspace, '.dspec', 'sessions')
@@ -764,6 +859,8 @@ export class DplanService {
         counts: info.counts,
         queue: auto.queue.length,
         waitingHuman: Object.values(auto.runs).filter((run) => run?.state === 'waiting_human').length,
+        errors: Object.values(auto.runs).filter((run) => run?.state === 'error').length,
+        pausedReason: auto.pausedReason ?? '',
         supervisor: auto.controllerSessionId ?? null,
       }
     } catch (error) {
@@ -773,14 +870,17 @@ export class DplanService {
 
   async planTool(agent, input) {
     const workspace = this.workspaceOf(agent)
-    const sessionId = sessionIdOf(agent)
     if (!this.isManagedPlanning(agent)) throw new Error('dplan_plan доступен только активному редактору в /dplan-планировании')
-    const record = this.planningSessions.get(sessionId)
+    const record = this.managedRecordOf(agent)
+    if (!record) throw new Error('dplan_plan: не найдено активное редакторство плана')
     const plan = await loadPlan(workspace, record.planId, { planDir: record.planDir })
     const action = input?.action
-    if (!action || action === 'get' || action === 'validate') {
-      if (action === 'validate') validatePlan(plan)
-      return JSON.stringify({ plan: this.planSummary(plan), valid: true }, null, 2)
+    if (!action || action === 'get') {
+      return JSON.stringify({ plan: this.planSummary(plan), valid: true })
+    }
+    if (action === 'validate') {
+      validatePlan(plan)
+      return JSON.stringify({ valid: true, revision: plan.revision, readiness: planReadiness(plan) })
     }
     const options = { planDir: record.planDir }
     let result
@@ -788,11 +888,24 @@ export class DplanService {
     else if (action === 'upsert_stage') result = await upsertStage(workspace, plan.id, input, options)
     else if (action === 'upsert_feature') result = await upsertFeature(workspace, plan.id, input, options)
     else if (action === 'remove_feature') result = await removeFeature(workspace, plan.id, input.featureId ?? input.id, options)
+    else if (action === 'record_decision') result = await recordDecision(workspace, plan.id, input, options)
+    else if (action === 'set_open_questions') result = await setOpenQuestions(workspace, plan.id, input.featureId, input.openQuestions, options)
+    else if (action === 'mark_clarified') result = await markClarificationsReviewed(workspace, plan.id, input.featureId, options)
     else if (action === 'link_spec') {
       throw new Error('link_spec недоступен во время планирования: спека dspec создаётся отдельно')
     } else throw new Error(`неизвестное действие dplan_plan: ${action}`)
     await this.sync(workspace, result.id, options).catch(() => {})
-    return JSON.stringify({ plan: this.planSummary(result), valid: true }, null, 2)
+    const changed = action === 'upsert_feature'
+      ? result.features.find((feature) => feature.id === input.id)?.id ?? result.features.at(-1)?.id
+      : action === 'upsert_stage'
+        ? input.id ?? result.stages.at(-1)?.id
+        : input.featureId ?? input.id ?? null
+    return JSON.stringify({
+      ok: true,
+      revision: result.revision,
+      changed: { action, id: changed },
+      readiness: planReadiness(result),
+    })
   }
 
   planSummary(plan) {
@@ -803,6 +916,8 @@ export class DplanService {
       summary: plan.summary,
       revision: plan.revision,
       approvedRevision: plan.approvedRevision,
+      schemaVersion: plan.schemaVersion,
+      decisions: plan.decisions ?? [],
       stages: plan.stages,
       features: plan.features.map((feature) => ({
         id: feature.id,
@@ -814,8 +929,136 @@ export class DplanService {
         outOfScope: feature.outOfScope,
         dependencies: feature.dependencies,
         doneWhen: feature.doneWhen,
+        openQuestions: feature.openQuestions ?? [],
+        clarificationsReviewedAt: feature.clarificationsReviewedAt ?? null,
         spec: feature.spec,
       })),
+    }
+  }
+
+  async findAutoFeatureSession(agent) {
+    const sessionId = sessionIdOf(agent)
+    if (!sessionId) return null
+    const workspace = this.workspaceOf(agent)
+    const planDir = this.config.planDir
+    let plans
+    try {
+      plans = await listPlans(workspace, { planDir })
+    } catch {
+      return null
+    }
+    for (const entry of plans) {
+      if (entry.error || !entry.plan) continue
+      const feature = entry.plan.features.find((item) => item.spec?.sessionId === sessionId)
+      if (!feature) continue
+      let auto
+      try { auto = await readAutoState(workspace, planDir, entry.plan) } catch { continue }
+      if (auto.mode !== 'auto' || !approvalIsCurrent(entry.plan) || !planReadiness(entry.plan).ok) continue
+      return { workspace, planDir, plan: entry.plan, feature, auto }
+    }
+    return null
+  }
+
+  normalizeQuestionAnswer(questions, rawAnswers) {
+    if (!Array.isArray(rawAnswers) || rawAnswers.length !== questions.length) return null
+    const byId = new Map()
+    for (const item of rawAnswers) {
+      if (!item || typeof item.id !== 'string' || byId.has(item.id)) return null
+      byId.set(item.id, item)
+    }
+    const answers = []
+    for (const question of questions) {
+      const item = byId.get(question.id)
+      if (!item) return null
+      const selected = Array.isArray(item.selected) ? item.selected.map(String) : []
+      const custom = typeof item.custom === 'string' && item.custom.trim() !== '' ? item.custom.trim() : undefined
+      if (selected.length === 0 && custom === undefined) return null
+      const options = Array.isArray(question.options) ? question.options.map((option) => String(option.label)) : []
+      if (options.length > 0 && selected.some((value) => !options.includes(value))) return null
+      if (options.length === 0 && selected.length > 0) return null
+      answers.push({ id: question.id, selected, ...(custom === undefined ? {} : { custom }) })
+    }
+    return { answers }
+  }
+
+  async handleUserQuestion(request, next) {
+    try {
+      const agent = request?.agent ?? request?.request?.agent ?? request?.scope?.agent
+      const questions = Array.isArray(request?.questions) ? request.questions : []
+      if (!agent || questions.length === 0) return await next()
+      const context = await this.findAutoFeatureSession(agent)
+      if (!context) return await next()
+      const advisor = this.ctx?.get?.('dplanAdvisor')
+      if (!advisor || typeof advisor.consult !== 'function') return await next()
+      const generation = context.auto.generation ?? 0
+      const evidence = {
+        plan: { id: context.plan.id, title: context.plan.title, summary: context.plan.summary },
+        feature: {
+          id: context.feature.id,
+          title: context.feature.title,
+          purpose: context.feature.purpose,
+          scope: context.feature.scope,
+          outOfScope: context.feature.outOfScope,
+          doneWhen: context.feature.doneWhen,
+          dependencies: context.feature.dependencies,
+        },
+        decisions: (context.plan.decisions ?? []).filter((decision) =>
+          (decision.featureIds ?? []).length === 0 || decision.featureIds.includes(context.feature.id)),
+        questions: questions.map((question) => ({
+          id: question.id,
+          header: question.header,
+          question: question.question,
+          options: Array.isArray(question.options)
+            ? question.options.map((option) => ({ label: option.label, description: option.description }))
+            : [],
+        })),
+      }
+      let verdict
+      try {
+        verdict = await advisor.consult({
+          role: 'question-arbiter',
+          agent,
+          workspace: context.workspace,
+          featureId: context.feature.id,
+          planId: context.plan.id,
+          question: JSON.stringify({
+            task: 'Ответь на вопросы dspec только если ответ однозначно следует из утверждённого плана. Не меняй объём и не придумывай требований. Верни только JSON: {"decision":"answer"|"escalate","answers":[{"id":"...","selected":["..."],"custom":"..."}],"basis":"..."}',
+            ...evidence,
+          }),
+        })
+      } catch {
+        return await next()
+      }
+      if (typeof verdict === 'string') {
+        try { verdict = JSON.parse(verdict) } catch { return await next() }
+      }
+      if (!verdict || verdict.decision !== 'answer' || typeof verdict.basis !== 'string' || verdict.basis.trim() === '') {
+        return await next()
+      }
+      const answer = this.normalizeQuestionAnswer(questions, verdict.answers)
+      if (!answer) return await next()
+      // The user may have switched the plan to manual while the advisor was working.
+      const accepted = await this.autopilot.withControl(context.workspace, context.plan.id, context.planDir, async () => {
+        let current
+        try { current = await readAutoState(context.workspace, context.planDir, context.plan) } catch { return false }
+        const plan = await loadPlan(context.workspace, context.plan.id, { planDir: context.planDir })
+        if (current.mode !== 'auto' || (current.generation ?? 0) !== generation || !approvalIsCurrent(plan) || !planReadiness(plan).ok) {
+          return false
+        }
+        await appendDecision(context.workspace, context.planDir, plan, {
+          featureId: context.feature.id,
+          trigger: 'question',
+          decision: `авто-ответ: ${answer.answers.map((item) => `${item.id}=${[...item.selected, item.custom].filter(Boolean).join(' / ')}`).join('; ')}`,
+          rationale: verdict.basis.trim(),
+          source: 'dplanAdvisor',
+          actor: 'dsh-dplan:auto',
+        })
+        return true
+      })
+      return accepted ? answer : await next()
+    } catch (error) {
+      this.ctx?.logger?.warn?.('dsh-dplan question arbiter: %s', error?.message ?? String(error))
+      return await next()
     }
   }
 

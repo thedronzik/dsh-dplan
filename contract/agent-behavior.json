@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 1,
+  "plugin": "dsh-dplan",
+  "rules": [
+    {
+      "id": "PLAN-GUARD-01",
+      "title": "Жёсткий allowlist инструментов в managed-планировании",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "model",
+      "statement": "Во время управляемого планирования модель может использовать только чтение, поиск, веб, вопросы пользователю, skill/dependencies, инструменты dplan и exit_plan_mode. Запись, shell, терминалы, run_code, CUA, MCP и неизвестные инструменты запрещены.",
+      "mechanism": "tools.guard вызывает service.guardTool; состояние managed-планирования восстанавливается по сохранённому marker и planMode.",
+      "sources": ["src/planning.js", "src/service.js", "src/roadmap.js"],
+      "tests": ["test/autopilot.test.mjs", "test/index.test.mjs"]
+    },
+    {
+      "id": "PLAN-MUTATE-01",
+      "title": "План меняется только валидируемым инструментом",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "model",
+      "statement": "Изменение плана доступно только активному редактору через dplan_plan. Невалидный план не сохраняется; каждая содержательная правка увеличивает revision.",
+      "mechanism": "dplan_plan → mutatePlan → validatePlan и атомарная запись; редактор проверяется по editor.json и planMode.",
+      "sources": ["src/service.js", "src/roadmap.js", "src/tools.js"],
+      "tests": ["test/roadmap.test.mjs", "test/index.test.mjs", "test/reliability.test.mjs"]
+    },
+    {
+      "id": "PLAN-EDITOR-01",
+      "title": "Один редактор и поколение захвата",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "system",
+      "statement": "Одновременно план редактирует одна живая сессия. Захват редактора атомарен, имеет поколение и переживает перезапуск Host.",
+      "mechanism": "editor.json + lock-файл + withLock; ожидание/отказ при занятом редакторе.",
+      "sources": ["src/roadmap.js", "src/service.js"],
+      "tests": ["test/roadmap.test.mjs", "test/autopilot.test.mjs"]
+    },
+    {
+      "id": "PLAN-APPROVE-01",
+      "title": "Одобрение привязано к ревизии и готовности",
+      "effect": "strengthen",
+      "strength": "hard",
+      "audience": "model",
+      "statement": "Approve фиксирует текущую ревизию. Любая правка делает одобрение устаревшим, а план с незаполненными обязательными полями, блокирующим вопросом или непроверенными уточнениями одобрить нельзя.",
+      "mechanism": "approvedRevision + planReadiness в setApprovedRevision; onToolResult записывает одобрение после exit_plan_mode.",
+      "sources": ["src/roadmap.js", "src/service.js"],
+      "tests": ["test/roadmap.test.mjs", "test/index.test.mjs"]
+    },
+    {
+      "id": "CLARIFY-01",
+      "title": "Уточнения разделяют продукт и технику",
+      "effect": "guide",
+      "strength": "soft",
+      "audience": "model",
+      "statement": "Планировщик задаёт пользователю продуктовые вопросы, фиксируя ответы и открытые вопросы в плане. Технические вопросы без продуктовых последствий остаются dspec. PROJECT.md читается только как источник фактов.",
+      "mechanism": "PLANNING_POLICY, действия record_decision/set_open_questions/mark_clarified, проверка готовности.",
+      "sources": ["src/planning.js", "src/roadmap.js", "src/tools.js"],
+      "tests": ["test/roadmap.test.mjs", "test/index.test.mjs"]
+    },
+    {
+      "id": "AUTO-EXPLICIT-01",
+      "title": "Авторежим только по явной команде",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "model",
+      "statement": "Авторежим, очередь, until и only включаются только явной командой /dplan auto или явной просьбой пользователя через типизированный dplan_auto. Неоднозначные имена и недоступные фичи отклоняются.",
+      "mechanism": "Команды и инструмент dplan_auto → planAutoTargets и проверка привязки/зависимостей.",
+      "sources": ["src/commands.js", "src/tools.js", "src/autopilot.js"],
+      "tests": ["test/autopilot.test.mjs", "test/index.test.mjs"]
+    },
+    {
+      "id": "AUTO-GATE-01",
+      "title": "Автономные гейты только по чистому типизированному статусу",
+      "effect": "strengthen",
+      "strength": "hard",
+      "audience": "model",
+      "statement": "Авторежим вызывает /dspec build или /dspec accept только при актуальном одобрении, поддержанных возможностях dspecStatus, отсутствии блокирующих вопросов, блокеров, предупреждений, FAIL/NOT TESTED и устаревшего отчёта. accept force и системные approval не выдаются.",
+      "mechanism": "Autopilot.exactGateProblem; capabilities, blockers, warnings, openQuestions и gates.g2.reportFresh без regex по тексту.",
+      "sources": ["src/autopilot.js", "src/service.js", "src/dspec.js"],
+      "tests": ["test/autopilot.test.mjs", "test/dspec.test.mjs", "test/reliability.test.mjs"]
+    },
+    {
+      "id": "AUTO-ARBITER-01",
+      "title": "Авто-арбитр отвечает только по основанию плана",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "model",
+      "statement": "Вопрос dspec перехватывается только в активном авторежиме и только если tool-free консультант вернул структурированный ответ с указанием основания. Иначе вопрос уходит человеку. Автоответ не меняет объём и пишется в журнал.",
+      "mechanism": "user-questions/request waterfall → dplanAdvisor.consult → проверка поколения и режима → decisions.jsonl.",
+      "sources": ["index.js", "src/service.js", "src/autopilot.js"],
+      "tests": ["test/reliability.test.mjs"]
+    },
+    {
+      "id": "AUTO-CONTROL-01",
+      "title": "Ручной режим и смена одобрения доминируют",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "system",
+      "statement": "Тики, запуски и записи автосостояния сериализованы; manual и устаревание одобрения увеличивают поколение и не могут быть перезаписаны запоздавшим тиком. Уже начатый ход dspec не отменяется, но его результат не авто-принимается.",
+      "mechanism": "withControl, generation, pendingAction, перепроверка после await; Autopilot.tick.",
+      "sources": ["src/autopilot.js", "src/service.js", "src/lock.js"],
+      "tests": ["test/reliability.test.mjs"]
+    },
+    {
+      "id": "AUTO-RESUME-01",
+      "title": "Причинная пауза и возобновление",
+      "effect": "strengthen",
+      "strength": "hard",
+      "audience": "system",
+      "statement": "Пауза не является окончательной: после снятия вопроса, блокера или иной причины при всё ещё активном auto фича возвращается в работу. Ошибки запуска видны в статусе и очереди; их повтор требует явного /dplan auto. Ручной режим и устаревшее одобрение также требуют явного /dplan auto.",
+      "mechanism": "runs[].state/parkedReason/parkCode пересматриваются каждым тиком; autoReturn завершает конечную очередь.",
+      "sources": ["src/autopilot.js"],
+      "tests": ["test/reliability.test.mjs"]
+    },
+    {
+      "id": "AUTO-IDEMPOTENT-01",
+      "title": "Запуск фичи идемпотентен",
+      "effect": "strengthen",
+      "strength": "hard",
+      "audience": "system",
+      "statement": "Полный и короткий ID ведут к одной канонической фиче, одной сессии и одной спеке. Повтор после сбоя использует сохранённый pendingSessionId и не создаёт дубль; дубли маркеров блокируют привязку.",
+      "mechanism": "resolveFeature до блокировки, плановый launch-lease, launches.json, marker index.",
+      "sources": ["src/service.js", "src/dspec.js"],
+      "tests": ["test/autopilot.test.mjs", "test/dspec.test.mjs", "test/reliability.test.mjs"]
+    },
+    {
+      "id": "CTX-ISOLATION-01",
+      "title": "Отдельные сессии для планирования и фич",
+      "effect": "guide",
+      "strength": "soft",
+      "audience": "model",
+      "statement": "Фича запускается в независимой сессии и получает функциональную карточку с маркером, а не историю планирования и прочитанный планировщиком код.",
+      "mechanism": "sessionController.create + commands.execute('/dspec new …'); без parent-сессии и без копирования чата.",
+      "sources": ["src/service.js", "src/dspec.js"],
+      "tests": ["test/autopilot.test.mjs"]
+    },
+    {
+      "id": "PROJECT-BOUNDARY-01",
+      "title": "PROJECT.md не дублируется в dplan",
+      "effect": "restrict",
+      "strength": "soft",
+      "audience": "model",
+      "statement": "dplan не создаёт и не изменяет PROJECT.md; файл принадлежит dspec. Планировщик может читать его как источник технических фактов, но продуктовые решения хранит только в плане.",
+      "mechanism": "PLANNING_POLICY и отсутствие записи PROJECT.md в коде плагина.",
+      "sources": ["src/planning.js"],
+      "tests": ["test/index.test.mjs"]
+    },
+    {
+      "id": "DOC-FRESH-01",
+      "title": "Зафиксированная логика не расходится с кодом",
+      "effect": "strengthen",
+      "strength": "hard",
+      "audience": "developer",
+      "statement": "Контракт поведения и его блок в README генерируются из структурированного источника; тест не проходит, если изменилась поведенческая поверхность или документ устарел.",
+      "mechanism": "scripts/agent-contract.mjs --check; отпечаток фактов и проверка источников/тестов.",
+      "sources": ["src/planning.js", "src/commands.js", "src/tools.js"],
+      "tests": ["test/contract.test.mjs"]
+    }
+  ]
+}

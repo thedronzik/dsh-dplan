@@ -2,6 +2,11 @@ function errorText(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
+export const DPLAN_SUBCOMMANDS = Object.freeze([
+  'new', 'list', 'switch', 'detach', 'off', 'status', 'report',
+  'next', 'start', 'link', 'sync', 'auto', 'manual',
+])
+
 function splitHead(text) {
   const trimmed = text.trim()
   if (trimmed === '') return { head: '', rest: '' }
@@ -34,7 +39,7 @@ export function registerCommands(ctx, service) {
       const sessionId = String(agent?.id ?? agent?.session?.id ?? agent?.session?.header?.id ?? '')
       const raw = String(invocation.rawInput ?? '').trim()
       const { head, rest } = splitHead(raw)
-      const known = new Set(['new', 'list', 'switch', 'detach', 'off', 'status', 'report', 'next', 'start', 'link', 'sync', 'auto', 'manual'])
+      const known = new Set(DPLAN_SUBCOMMANDS)
       try {
         if (!known.has(head.toLowerCase())) {
           const result = await service.entryForSession(agent, workspace, raw)

@@ -39,6 +39,7 @@ export function apply(ctx, config = {}) {
       ctx.logger?.warn?.('dsh-dplan tool result: %s', error?.message ?? String(error))
     })
   })
+  ctx.on('user-questions/request', (request, next) => service.handleUserQuestion(request, next))
 
   ctx.inject(['webServer'], (scope) => {
     const route = {

@@ -28,12 +28,20 @@ function textTool({ name, description, properties, required = [], execute }) {
 
 const stringArray = { type: 'array', items: { type: 'string' } }
 
+export const DPLAN_TOOL_NAMES = Object.freeze({
+  roadmap: 'dplan_roadmap',
+  plan: 'dplan_plan',
+  start: 'dplan_start',
+  auto: 'dplan_auto',
+  consult: 'dplan_consult',
+})
+
 export function registerTools(ctx, service) {
   const disposers = []
   const register = (tool) => disposers.push(ctx.tools.register(tool))
 
   register(textTool({
-    name: 'dplan_roadmap',
+    name: DPLAN_TOOL_NAMES.roadmap,
     description: 'Read-only статус плана dsh-dplan, рекомендация следующей фичи, отчёт или список планов.',
     properties: {
       action: { type: 'string', enum: ['status', 'next', 'report', 'plans'], description: 'Что показать.' },
@@ -60,10 +68,10 @@ export function registerTools(ctx, service) {
   }))
 
   register(textTool({
-    name: 'dplan_plan',
-    description: 'Чтение и изменение плана dsh-dplan. Изменения разрешены только активному редактору в /dplan-планировании.',
+    name: DPLAN_TOOL_NAMES.plan,
+    description: 'Чтение и изменение плана dsh-dplan. Изменения разрешены только активному редактору в /dplan-планировании. Мутации возвращают компактное подтверждение; полный план — action=get.',
     properties: {
-      action: { type: 'string', enum: ['get', 'validate', 'set_meta', 'upsert_stage', 'upsert_feature', 'remove_feature'] },
+      action: { type: 'string', enum: ['get', 'validate', 'set_meta', 'upsert_stage', 'upsert_feature', 'remove_feature', 'record_decision', 'set_open_questions', 'mark_clarified'] },
       id: { type: 'string' },
       featureId: { type: 'string' },
       title: { type: 'string' },
@@ -77,6 +85,24 @@ export function registerTools(ctx, service) {
       doneWhen: stringArray,
       dependencies: stringArray,
       order: { type: 'number' },
+      text: { type: 'string', description: 'Текст зафиксированного продуктового решения.' },
+      source: { type: 'string', enum: ['user', 'plan', 'project'] },
+      evidence: { type: 'string', description: 'Основание решения, например ответ пользователя или пункт плана.' },
+      featureIds: stringArray,
+      openQuestions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            question: { type: 'string' },
+            whyBlocking: { type: 'string' },
+            blocking: { type: 'boolean' },
+          },
+          required: ['question'],
+          additionalProperties: false,
+        },
+      },
     },
     required: ['action'],
     async execute(args, exec) {
@@ -85,7 +111,7 @@ export function registerTools(ctx, service) {
   }))
 
   register(textTool({
-    name: 'dplan_start',
+    name: DPLAN_TOOL_NAMES.start,
     description: 'Запустить явно указанную фичу плана в новой независимой сессии dspec. Вызывать только по явной просьбе пользователя.',
     properties: {
       featureId: { type: 'string', description: 'ID фичи PPP-NNN-slug.' },
@@ -102,7 +128,7 @@ export function registerTools(ctx, service) {
   }))
 
   register(textTool({
-    name: 'dplan_auto',
+    name: DPLAN_TOOL_NAMES.auto,
     description: 'Управление авторежимом dsh-dplan: включить ожидание, очередь из N новых фич, до указанной фичи, только перечисленные фичи или выключить. Вызывать только по явной просьбе пользователя; имена и ID должны быть однозначны.',
     properties: {
       action: { type: 'string', enum: ['standby', 'count', 'until', 'only', 'manual'] },
@@ -129,7 +155,7 @@ export function registerTools(ctx, service) {
   }))
 
   register(textTool({
-    name: 'dplan_consult',
+    name: DPLAN_TOOL_NAMES.consult,
     description: 'Запросить консультацию специалиста (аналитик, архитектор-ревьюер, продуктовый критик) без права записи. Если консультант недоступен, вернёт явный отказ.',
     properties: {
       role: { type: 'string' },

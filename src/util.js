@@ -1,8 +1,34 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 
+export class StateFileError extends Error {
+  constructor(file, reason, options = {}) {
+    super(`${path.basename(file)}: ${reason}`, options)
+    this.name = 'StateFileError'
+    this.code = 'DPLAN_STATE_CORRUPT'
+    this.file = file
+  }
+}
+
+/** Read an optional file: malformed JSON is still an error, only ENOENT uses the fallback. */
+export async function readJsonStrict(file, fallback = undefined) {
+  let text
+  try {
+    text = await readFile(file, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT' && fallback !== undefined) return fallback
+    throw error
+  }
+  try {
+    return JSON.parse(text)
+  } catch (error) {
+    throw new StateFileError(file, 'JSON повреждён или не читается', { cause: error })
+  }
+}
+
+/** Read a non-critical file where absence or corruption may safely degrade. */
 export async function readJson(file, fallback) {
   try {
     const value = JSON.parse(await readFile(file, 'utf8'))
@@ -15,8 +41,24 @@ export async function readJson(file, fallback) {
 export async function writeFileAtomic(file, content) {
   await mkdir(path.dirname(file), { recursive: true })
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  await writeFile(temp, content, 'utf8')
-  await rename(temp, file)
+  let handle
+  try {
+    handle = await open(temp, 'w')
+    await handle.writeFile(content, 'utf8')
+    await handle.sync()
+    await handle.close()
+    handle = undefined
+    await rename(temp, file)
+  } catch (error) {
+    try { await handle?.close() } catch { /* ignore */ }
+    try { await unlink(temp) } catch { /* ignore */ }
+    throw error
+  }
+  // Best-effort directory durability. Windows does not support fsync on directories.
+  try {
+    const dir = await open(path.dirname(file), 'r')
+    try { await dir.sync() } finally { await dir.close() }
+  } catch { /* optional */ }
 }
 
 export function writeJsonAtomic(file, value) {

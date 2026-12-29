@@ -73,18 +73,31 @@ async function specDirs(root) {
     .map((entry) => entry.name)
 }
 
-export async function markerDirs(workspace, featureId, specsDir = 'context/spec') {
+export function markerFeatureIds(text) {
+  return [...text.matchAll(/dplan:feature=([A-Za-z0-9._-]+)/gu)].map((match) => match[1])
+}
+
+export async function scanMarkerIndex(workspace, specsDir = 'context/spec') {
   const root = specsRootOf(workspace, specsDir)
-  const found = []
+  const index = new Map()
   for (const name of await specDirs(root)) {
     try {
       const text = await readFile(path.join(root, name, 'request.md'), 'utf8')
-      if (text.includes(`dplan:feature=${featureId}`)) found.push(name)
+      for (const featureId of new Set(markerFeatureIds(text))) {
+        const directions = index.get(featureId) ?? []
+        directions.push(name)
+        index.set(featureId, directions)
+      }
     } catch {
       // request.md is optional for legacy specs
     }
   }
-  return found
+  return index
+}
+
+export async function markerDirs(workspace, featureId, specsDir = 'context/spec') {
+  const index = await scanMarkerIndex(workspace, specsDir)
+  return index.get(featureId) ?? []
 }
 
 export async function resolveSpecLocation(workspace, feature, options = {}) {
@@ -94,7 +107,9 @@ export async function resolveSpecLocation(workspace, feature, options = {}) {
   const linkedPath = linked ? path.resolve(workspace, linked) : null
   const linkedRel = linkedPath ? relativeInside(root, linkedPath) : null
   const linkedExists = linkedPath !== null && linkedRel !== null && await isDirectory(linkedPath)
-  const markers = await markerDirs(workspace, feature.id, specsDir)
+  const markers = options.markerIndex
+    ? (options.markerIndex.get(feature.id) ?? [])
+    : await markerDirs(workspace, feature.id, specsDir)
 
   if (markers.length > 1) {
     return {
@@ -165,9 +180,10 @@ export async function statusesForPlan(workspace, plan, options = {}) {
   const snapshots = {}
   const byDir = new Map()
   const locs = new Map()
+  const markerIndex = await scanMarkerIndex(workspace, specsDir)
 
   for (const feature of plan.features) {
-    const loc = await resolveSpecLocation(workspace, feature, { specsDir })
+    const loc = await resolveSpecLocation(workspace, feature, { specsDir, markerIndex })
     locs.set(feature.id, loc)
     if (loc?.dir) {
       const list = byDir.get(loc.dir) ?? []

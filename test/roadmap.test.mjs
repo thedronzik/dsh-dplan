@@ -9,6 +9,7 @@ import {
   createPlan,
   listPlans,
   loadPlan,
+  markClarificationsReviewed,
   readSessionBinding,
   setApprovedRevision,
   syncViews,
@@ -62,7 +63,14 @@ test('ID фичи PPP-NNN-slug, зависимости только на бол�
 test('одобрение привязано к ревизии', async (t) => {
   const ws = await workspace(t)
   await createPlan(ws, { title: 'MVP' })
-  await upsertFeature(ws, '001', { title: 'Одна' })
+  await upsertFeature(ws, '001', {
+    title: 'Одна',
+    purpose: 'Проверить одобрение',
+    scope: ['входит'],
+    outOfScope: ['не входит'],
+    doneWhen: ['критерий проверен'],
+  })
+  await markClarificationsReviewed(ws, '001')
   let plan = await loadPlan(ws, '001')
   plan = await setApprovedRevision(ws, '001', plan.revision)
   assert.equal(approvalIsCurrent(plan), true)

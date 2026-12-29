@@ -3,6 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
+    const { createPortal } = require('react-dom')
 
     const css = `
       .dsh-dplan-chip{border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary);border:0;cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:3px 6px;font:inherit;font-size:12px;line-height:20px}
@@ -55,11 +56,15 @@ window.__ModuleLoader__.load({
       const sessionId = String(props.sessionId ?? '')
       const [snap, setSnap] = React.useState(null)
       const [open, setOpen] = React.useState(false)
+      const [position, setPosition] = React.useState(null)
+      const anchorRef = React.useRef(null)
+      const popoverRef = React.useRef(null)
       React.useEffect(() => {
         let alive = true
         let controller = null
         const load = async () => {
           if (sessionId === '') return
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
           controller?.abort()
           controller = new AbortController()
           try {
@@ -71,17 +76,55 @@ window.__ModuleLoader__.load({
           }
         }
         load()
-        const timer = setInterval(load, 5000)
-        return () => { alive = false; clearInterval(timer); controller?.abort() }
-      }, [sessionId])
+        const timer = setInterval(load, open ? 5000 : 15000)
+        const onVisible = () => { if (document.visibilityState !== 'hidden') load() }
+        document.addEventListener('visibilitychange', onVisible)
+        return () => {
+          alive = false
+          clearInterval(timer)
+          document.removeEventListener('visibilitychange', onVisible)
+          controller?.abort()
+        }
+      }, [sessionId, open])
+
+      React.useEffect(() => {
+        if (!open) return undefined
+        const place = () => {
+          const rect = anchorRef.current?.getBoundingClientRect()
+          if (!rect || typeof window === 'undefined') return
+          const width = Math.min(290, window.innerWidth - 16)
+          const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+          const above = rect.top > 250
+          setPosition(above
+            ? { left, width, bottom: window.innerHeight - rect.top + 8 }
+            : { left, width, top: rect.bottom + 8 })
+        }
+        const onPointer = (event) => {
+          if (anchorRef.current?.contains(event.target) || popoverRef.current?.contains(event.target)) return
+          setOpen(false)
+        }
+        const onKey = (event) => { if (event.key === 'Escape') setOpen(false) }
+        place()
+        window.addEventListener('resize', place)
+        window.addEventListener('scroll', place, true)
+        document.addEventListener('pointerdown', onPointer)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          window.removeEventListener('resize', place)
+          window.removeEventListener('scroll', place, true)
+          document.removeEventListener('pointerdown', onPointer)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [open])
 
       if (!snap?.bound) return null
       const progress = snap.progress ?? { done: 0, total: 0, percent: null }
       const auto = snap.mode === 'auto'
       const waiting = Number(snap.waitingHuman ?? 0)
+      const errorCount = Number(snap.errors ?? 0)
       const modeLabel = auto ? 'авторежим' : 'ручной режим'
       const progressLabel = progress.total > 0 ? `${progress.done}/${progress.total}, ${progress.percent ?? 0}%` : 'фич пока нет'
-      const label = `dsh-dplan: план P${snap.planId} «${snap.title ?? ''}», ${progressLabel}, ${modeLabel}${waiting > 0 ? `, ждут человека: ${waiting}` : ''}`
+      const label = `dsh-dplan: план P${snap.planId} «${snap.title ?? ''}», ${progressLabel}, ${modeLabel}${waiting > 0 ? `, ждут человека: ${waiting}` : ''}${errorCount > 0 ? `, ошибок: ${errorCount}` : ''}`
       const run = (line) => {
         const actions = props.inputActions
         if (actions?.setDraft && actions?.submit) {
@@ -94,8 +137,39 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const waitingCount = waiting + errorCount
+      const popover = open && typeof document !== 'undefined' ? createPortal(h('div', {
+        ref: popoverRef,
+        className: 'dsh-dplan-pop',
+        role: 'dialog',
+        'aria-label': 'План dsh-dplan',
+        style: {
+          position: 'fixed',
+          left: position?.left ?? 8,
+          top: position?.top ?? 'auto',
+          bottom: position?.bottom ?? 'auto',
+          width: position?.width ?? 290,
+        },
+      },
+        h('div', { className: 'dsh-dplan-row' },
+          h('span', { className: 'dsh-dplan-title' }, `P${snap.planId} · ${snap.title ?? ''}`),
+          auto ? h(AutoIcon, { active: true }) : h(HandIcon, null),
+        ),
+        h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
+          `${progressLabel} · ${modeLabel}${snap.approved === false ? ' · план не одобрен' : ''}`),
+        h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
+          `Очередь: ${snap.queue ?? 0}${waiting > 0 ? ` · ждут человека: ${waiting}` : ''}${errorCount > 0 ? ` · ошибок: ${errorCount}` : ''}`),
+        h('div', { className: 'dsh-dplan-actions' },
+          h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan status') }, 'Статус'),
+          auto
+            ? h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan manual') }, 'Ручной режим')
+            : h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan auto') }, 'Авто'),
+        ),
+      ), document.body) : null
+
       return h('div', { style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
         h('button', {
+          ref: anchorRef,
           type: 'button', className: 'dsh-dplan-chip', title: label, 'aria-label': label,
           'aria-expanded': open, 'aria-haspopup': 'dialog', onClick: () => setOpen(!open),
         },
@@ -103,24 +177,9 @@ window.__ModuleLoader__.load({
           h('span', null, `P${snap.planId}`),
           progress.total > 0 ? h('span', { className: 'dsh-dplan-muted' }, `${progress.done}/${progress.total}`) : null,
           auto ? h(AutoIcon, { active: true }) : h(HandIcon, null),
-          waiting > 0 ? h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontWeight: 700 } }, `!${waiting}`) : null,
+          waitingCount > 0 ? h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontWeight: 700 } }, `!${waitingCount}`) : null,
         ),
-        open ? h('div', { className: 'dsh-dplan-pop', role: 'dialog', 'aria-label': 'План dsh-dplan' },
-          h('div', { className: 'dsh-dplan-row' },
-            h('span', { className: 'dsh-dplan-title' }, `P${snap.planId} · ${snap.title ?? ''}`),
-            auto ? h(AutoIcon, { active: true }) : h(HandIcon, null),
-          ),
-          h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
-            `${progressLabel} · ${modeLabel}${snap.approved === false ? ' · план не одобрен' : ''}`),
-          h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
-            `Очередь: ${snap.queue ?? 0}${waiting > 0 ? ` · ждут человека: ${waiting}` : ''}`),
-          h('div', { className: 'dsh-dplan-actions' },
-            h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan status') }, 'Статус'),
-            auto
-              ? h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan manual') }, 'Ручной режим')
-              : h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan auto') }, 'Авто'),
-          ),
-        ) : null,
+        popover,
       )
     }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { createPlan, setApprovedRevision, upsertFeature, loadPlan, linkFeatureSpec, readDecisions, readAutoState } from '../src/roadmap.js'
+import { createPlan, setApprovedRevision, upsertFeature, loadPlan, linkFeatureSpec, markClarificationsReviewed, readDecisions, readAutoState } from '../src/roadmap.js'
 import { autoApplyRequest, planAutoTargets, recommendNext } from '../src/autopilot.js'
 import { DplanService } from '../src/service.js'
 
@@ -109,7 +109,14 @@ test('сервис запускает независимую сессию оди
   }
   const service = new DplanService(ctx, { disableTimers: true })
   await createPlan(ws, { title: 'MVP' })
-  let plan = await upsertFeature(ws, '001', { title: 'Вход' })
+  let plan = await upsertFeature(ws, '001', {
+    title: 'Вход',
+    purpose: 'Войти в систему',
+    scope: ['форма входа'],
+    outOfScope: ['регистрация'],
+    doneWhen: ['вход выполнен'],
+  })
+  await markClarificationsReviewed(ws, '001')
   plan = await setApprovedRevision(ws, '001', (await loadPlan(ws, '001')).revision)
   const first = await service.startFeature(ws, '001', plan.features[0].id)
   assert.equal(first.ok, true)
@@ -154,7 +161,14 @@ test('снимок чипа привязан к сессии и показыва
   }
   const service = new DplanService(ctx, { disableTimers: true })
   await createPlan(ws, { title: 'MVP', sessionId: 'sess-chip' })
-  await upsertFeature(ws, '001', { title: 'Вход' })
+  await upsertFeature(ws, '001', {
+    title: 'Вход',
+    purpose: 'Войти в систему',
+    scope: ['форма входа'],
+    outOfScope: ['регистрация'],
+    doneWhen: ['вход выполнен'],
+  })
+  await markClarificationsReviewed(ws, '001')
   await setApprovedRevision(ws, '001', (await loadPlan(ws, '001')).revision)
   const snap = await service.panelSnapshot('sess-chip')
   assert.equal(snap.bound, true)
@@ -168,15 +182,30 @@ test('auto-воркер проходит Г1 один раз и пишет ре�
   const ws = await mkdtemp(path.join(os.tmpdir(), 'dplan-auto-'))
   t.after(() => rm(ws, { recursive: true, force: true }))
   let plan = await createPlan(ws, { title: 'MVP' })
-  plan = await upsertFeature(ws, '001', { title: 'Вход', doneWhen: ['вход работает'] })
+  plan = await upsertFeature(ws, '001', {
+    title: 'Вход',
+    purpose: 'Войти в систему',
+    scope: ['форма входа'],
+    outOfScope: ['регистрация'],
+    doneWhen: ['вход работает'],
+  })
   const feature = plan.features[0]
   await mkdir(path.join(ws, 'context', 'spec', 'auth'), { recursive: true })
   await linkFeatureSpec(ws, '001', feature.id, { dir: 'context/spec/auth', sessionId: 'feat-1' }, { bump: false })
+  await markClarificationsReviewed(ws, '001')
   plan = await setApprovedRevision(ws, '001', (await loadPlan(ws, '001')).revision)
   const executed = []
   const agent = { id: 'feat-1', status: 'idle', session: { id: 'feat-1', header: { cwd: ws } } }
   const provider = {
-    list: async () => ({ specs: [{ dir: 'auth', stage: 'ready', blockers: [], warnings: [] }] }),
+    list: async () => ({ specs: [{
+      dir: 'auth',
+      stage: 'ready',
+      contractVersion: 1,
+      capabilities: ['structured-blockers', 'structured-questions', 'report-freshness'],
+      blockers: [],
+      warnings: [],
+      openQuestions: [],
+    }] }),
   }
   const ctx = {
     agents: { get: (id) => id === 'feat-1' ? agent : undefined },

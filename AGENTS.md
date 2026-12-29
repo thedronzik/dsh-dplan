@@ -35,3 +35,8 @@ pwsh -File D:\YandexDisk\deepseek-harness\default-workspace\scripts\check-profil
 
 `node --test test/*.test.mjs`. Node нет в PATH:
 `$env:ELECTRON_RUN_AS_NODE='1'; & $env:DSH_NODE_EXECUTABLE --test test/*.test.mjs`.
+
+## Контракт поведения
+
+- Влияние плагина на модель описано в `contract/agent-behavior.json`; `docs/AGENT-CONTRACT.md` и блок в `README.md` генерируются командой `npm run docs:contract` — не редактировать их вручную.
+- При изменении guard, политик, команд, инструментов, гейтов или логики уточнений обновить правило в источнике и выполнить `npm run docs:contract`. Тест `test/contract.test.mjs` и `npm run check:contract` не пропускают устаревший контракт.

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { createPlan, loadPlan, linkFeatureSpec, setApprovedRevision, upsertFeature } from '../src/roadmap.js'
+import { createPlan, loadPlan, linkFeatureSpec, markClarificationsReviewed, setApprovedRevision, upsertFeature } from '../src/roadmap.js'
 import { DplanService } from '../src/service.js'
-import { resolveSpecLocation, statusesForPlan } from '../src/dspec.js'
+import { markerDirs, resolveSpecLocation, statusesForPlan } from '../src/dspec.js'
 
 async function workspace(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'dplan-dspec-'))
@@ -70,12 +70,19 @@ test('переименованный каталог находится по ма
   const ws = await workspace(t)
   const service = new DplanService(fakeCtx(ws), { disableTimers: true })
   await createPlan(ws, { title: 'MVP' })
-  let plan = await upsertFeature(ws, '001', { title: 'Вход' })
+  let plan = await upsertFeature(ws, '001', {
+    title: 'Вход',
+    purpose: 'Войти в систему',
+    scope: ['форма входа'],
+    outOfScope: ['регистрация'],
+    doneWhen: ['вход выполнен'],
+  })
   const feature = plan.features[0]
   await linkFeatureSpec(ws, '001', feature.id, { dir: 'context/spec/001-old', sessionId: 's1' }, { bump: false })
   await mkdir(path.join(ws, 'context', 'spec', '001-old'), { recursive: true })
   await writeFile(path.join(ws, 'context', 'spec', '001-old', 'request.md'), `<!-- dplan:feature=${feature.id} -->`)
   await writeFile(path.join(ws, 'context', 'spec', '001-old', 'state.json'), JSON.stringify({ stage: 'working' }))
+  await markClarificationsReviewed(ws, '001')
   await setApprovedRevision(ws, '001', (await loadPlan(ws, '001')).revision)
   await rename(path.join(ws, 'context', 'spec', '001-old'), path.join(ws, 'context', 'spec', '001-auth'))
   const info = await service.statusesDetailed(ws, '001')
@@ -98,4 +105,15 @@ test('предпочтение публичному dspecStatus', async (t) => {
   assert.equal(result.providerUsed, true)
   assert.equal(result.statuses[feature.id].key, 'in_progress')
   assert.equal(result.statuses[feature.id].source, 'provider')
+})
+
+test('маркер одного ID не совпадает с более длинным ID-префиксом', async (t) => {
+  const ws = await workspace(t)
+  const root = path.join(ws, 'context', 'spec')
+  await mkdir(path.join(root, '001-a'), { recursive: true })
+  await mkdir(path.join(root, '002-ab'), { recursive: true })
+  await writeFile(path.join(root, '001-a', 'request.md'), '<!-- dplan:feature=001-001-a; dplan:plan=001-mvp -->')
+  await writeFile(path.join(root, '002-ab', 'request.md'), '<!-- dplan:feature=001-001-ab; dplan:plan=001-mvp -->')
+  assert.deepEqual(await markerDirs(ws, '001-001-a'), ['001-a'])
+  assert.deepEqual(await markerDirs(ws, '001-001-ab'), ['002-ab'])
 })

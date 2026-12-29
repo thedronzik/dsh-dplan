@@ -1,6 +1,6 @@
-import { appendFile, mkdir, readFile, readdir } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
-import { withLock } from './lock.js'
+import { withFileLock, withLock } from './lock.js'
 import { countStatuses, progressOf, statusLabel } from './status.js'
 import {
   ensureString,
@@ -8,15 +8,19 @@ import {
   exists,
   nowIso,
   readJson,
+  readJsonStrict,
   safePart,
   sha256,
   slugify,
+  StateFileError,
   writeFileAtomic,
   writeJsonAtomic,
 } from './util.js'
 
-export const PLAN_SCHEMA = 1
+export const PLAN_SCHEMA = 2
 export const DEFAULT_PLAN_DIR = 'docs/plan'
+const COMPATIBLE_SCHEMAS = new Set([1, 2])
+const DECISION_SOURCES = new Set(['user', 'plan', 'project'])
 
 export function planRootOf(workspace, planDir = DEFAULT_PLAN_DIR) {
   return path.resolve(workspace, planDir)
@@ -28,6 +32,10 @@ export function planDirOf(workspace, planDir, plan) {
 
 function registryPath(workspace, planDir) {
   return path.join(planRootOf(workspace, planDir), 'plans.json')
+}
+
+function lockDir(workspace, planDir, key) {
+  return path.join(planRootOf(workspace, planDir), '.dplan', 'locks', key)
 }
 
 function sessionDir(workspace, planDir) {
@@ -67,7 +75,7 @@ export function resolveFeature(plan, query) {
 
 export function validatePlan(plan) {
   if (!plan || typeof plan !== 'object') throw new Error('plan.json: ожидается объект')
-  if (plan.schemaVersion !== PLAN_SCHEMA) throw new Error(`plan.json: schemaVersion должен быть ${PLAN_SCHEMA}`)
+  if (!COMPATIBLE_SCHEMAS.has(plan.schemaVersion)) throw new Error(`plan.json: поддерживается schemaVersion 1 или ${PLAN_SCHEMA}`)
   if (!/^\d{3,}$/u.test(String(plan.id ?? ''))) throw new Error('plan.json: id должен быть числом из минимум трёх цифр')
   ensureString(plan.slug, 'plan.json.slug')
   ensureString(plan.title, 'plan.json.title')
@@ -88,8 +96,25 @@ export function validatePlan(plan) {
     if (!Number.isFinite(stage.order)) throw new Error(`этап ${stage.id}.order: ожидается число`)
   }
   if (!Array.isArray(plan.features)) throw new Error('plan.json.features: ожидается массив')
+  if (plan.decisions !== undefined && !Array.isArray(plan.decisions)) {
+    throw new Error('plan.json.decisions: ожидается массив')
+  }
+  const decisionIds = new Set()
+  for (const decision of plan.decisions ?? []) {
+    if (!decision || typeof decision !== 'object') throw new Error('plan.json.decisions: элемент должен быть объектом')
+    ensureString(decision.id, 'decision.id')
+    if (decisionIds.has(decision.id)) throw new Error(`решение ${decision.id}: повторяется`)
+    decisionIds.add(decision.id)
+    ensureString(decision.text, `decision ${decision.id}.text`)
+    if (!DECISION_SOURCES.has(decision.source)) throw new Error(`decision ${decision.id}.source: ожидается user, plan или project`)
+    ensureString(decision.evidence, `decision ${decision.id}.evidence`)
+    if (decision.featureIds !== undefined && (!Array.isArray(decision.featureIds) || decision.featureIds.some((id) => typeof id !== 'string'))) {
+      throw new Error(`decision ${decision.id}.featureIds: ожидается массив ID`)
+    }
+  }
   const sorted = [...plan.features].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
   const byId = new Map()
+  const knownFeatureIds = new Set(plan.features.map((feature) => feature.id))
   const orders = new Set()
   for (const feature of sorted) {
     if (!Number.isFinite(feature.order)) throw new Error(`фича ${feature.id}.order: ожидается число`)
@@ -103,6 +128,30 @@ export function validatePlan(plan) {
     ensureString(feature.slug, `${feature.id}.slug`)
     ensureString(feature.title, `${feature.id}.title`)
     if (!stageIds.has(feature.stageId)) throw new Error(`фича ${feature.id}: неизвестный этап ${feature.stageId}`)
+    if (typeof feature.purpose !== 'string') throw new Error(`фича ${feature.id}: purpose должен быть строкой`)
+    for (const field of ['scope', 'outOfScope', 'doneWhen']) {
+      if (!Array.isArray(feature[field]) || feature[field].some((item) => typeof item !== 'string')) {
+        throw new Error(`фича ${feature.id}.${field}: ожидается массив строк`)
+      }
+    }
+    if (feature.openQuestions !== undefined && !Array.isArray(feature.openQuestions)) {
+      throw new Error(`фича ${feature.id}.openQuestions: ожидается массив`)
+    }
+    const questionIds = new Set()
+    for (const question of feature.openQuestions ?? []) {
+      if (!question || typeof question !== 'object') throw new Error(`фича ${feature.id}.openQuestions: элемент должен быть объектом`)
+      ensureString(question.id, `${feature.id}.openQuestions.id`)
+      if (questionIds.has(question.id)) throw new Error(`фича ${feature.id}: вопрос ${question.id} повторяется`)
+      questionIds.add(question.id)
+      ensureString(question.question, `${feature.id}.${question.id}.question`)
+      if (typeof question.blocking !== 'boolean') throw new Error(`фича ${feature.id}.${question.id}.blocking: ожидается boolean`)
+      if (question.whyBlocking !== undefined && typeof question.whyBlocking !== 'string') {
+        throw new Error(`фича ${feature.id}.${question.id}.whyBlocking: ожидается строка`)
+      }
+    }
+    if (feature.clarificationsReviewedAt !== undefined && typeof feature.clarificationsReviewedAt !== 'string') {
+      throw new Error(`фича ${feature.id}.clarificationsReviewedAt: ожидается строка`)
+    }
     if (!Array.isArray(feature.dependencies) || feature.dependencies.some((id) => typeof id !== 'string')) {
       throw new Error(`фича ${feature.id}.dependencies: ожидается массив ID`)
     }
@@ -119,7 +168,53 @@ export function validatePlan(plan) {
       }
     }
   }
+  for (const decision of plan.decisions ?? []) {
+    for (const featureId of decision.featureIds ?? []) {
+      if (!knownFeatureIds.has(featureId)) throw new Error(`decision ${decision.id}: неизвестная фича ${featureId}`)
+    }
+  }
   return plan
+}
+
+export function normalizePlan(plan) {
+  if (!plan || typeof plan !== 'object') return plan
+  if (plan.schemaVersion === 1) plan.schemaVersion = PLAN_SCHEMA
+  if (plan.decisions === undefined) plan.decisions = []
+  for (const feature of plan.features ?? []) {
+    if (feature.openQuestions === undefined) feature.openQuestions = []
+  }
+  return plan
+}
+
+/**
+ * Readiness for approval and autonomous work. Missing clarification review is an
+ * error rather than silently treating an old plan as fully specified.
+ */
+export function planReadiness(plan) {
+  const errors = []
+  const warnings = []
+  if (plan.schemaVersion !== PLAN_SCHEMA) {
+    errors.push({ code: 'plan-not-migrated', message: 'план создан по старой схеме и не проходил проверку уточнений' })
+  }
+  for (const feature of plan.features) {
+    if (feature.purpose.trim() === '') errors.push({ code: 'missing-purpose', featureId: feature.id, message: 'не заполнено назначение' })
+    for (const [field, label] of [['scope', 'что входит'], ['outOfScope', 'что не входит'], ['doneWhen', 'критерии готовности']]) {
+      if (feature[field].length === 0) errors.push({ code: `missing-${field}`, featureId: feature.id, message: `не заполнено: ${label}` })
+      else if (feature[field].some((item) => item.trim() === '')) warnings.push({ code: `empty-${field}-item`, featureId: feature.id, message: `пустой пункт: ${label}` })
+    }
+    for (const question of feature.openQuestions ?? []) {
+      if (question.blocking) {
+        errors.push({ code: 'open-question', featureId: feature.id, questionId: question.id, message: `открытый блокирующий вопрос: ${question.question}` })
+      } else {
+        warnings.push({ code: 'open-nonblocking-question', featureId: feature.id, questionId: question.id, message: `неблокирующий вопрос: ${question.question}` })
+      }
+    }
+    if (!feature.clarificationsReviewedAt) {
+      errors.push({ code: 'clarification-not-reviewed', featureId: feature.id, message: 'уточнения по фиче ещё не проверены' })
+    }
+  }
+  if (plan.features.length === 0) errors.push({ code: 'no-features', message: 'в плане пока нет фич' })
+  return { ok: errors.length === 0, errors, warnings }
 }
 
 function isSafeRelativeSpec(value) {
@@ -130,7 +225,27 @@ function isSafeRelativeSpec(value) {
 }
 
 async function readRegistryRaw(workspace, planDir) {
-  return readJson(registryPath(workspace, planDir), { schemaVersion: PLAN_SCHEMA, nextPlanNumber: 1, plans: [] })
+  const file = registryPath(workspace, planDir)
+  const registry = await readJsonStrict(file, { schemaVersion: 1, nextPlanNumber: 1, plans: [] })
+  if (!registry || typeof registry !== 'object' || !Array.isArray(registry.plans)) {
+    throw new StateFileError(file, 'реестр планов должен быть объектом с массивом plans')
+  }
+  if (!Number.isInteger(registry.nextPlanNumber) || registry.nextPlanNumber < 1) {
+    throw new StateFileError(file, 'nextPlanNumber должен быть целым положительным числом')
+  }
+  const ids = new Set()
+  const dirs = new Set()
+  for (const entry of registry.plans) {
+    if (!entry || typeof entry !== 'object') throw new StateFileError(file, 'запись реестра должна быть объектом')
+    ensureString(entry.id, 'plans.json.id')
+    ensureString(entry.slug, `plans.json[${entry.id}].slug`)
+    const dir = String(entry.dir ?? '')
+    if (!dir || !isSafeRelativeSpec(dir) || dir.includes('/')) throw new StateFileError(file, `plans.json[${entry.id}].dir: недопустимый каталог`)
+    if (ids.has(entry.id) || dirs.has(dir)) throw new StateFileError(file, `plans.json: повторяется ID или каталог (${entry.id})`)
+    ids.add(entry.id)
+    dirs.add(dir)
+  }
+  return registry
 }
 
 async function saveRegistry(workspace, planDir, registry) {
@@ -139,8 +254,8 @@ async function saveRegistry(workspace, planDir, registry) {
 
 async function readPlanFile(workspace, planDir, entry) {
   const file = path.join(planRootOf(workspace, planDir), entry.dir, 'plan.json')
-  const plan = await readJson(file, null)
-  if (!plan) throw new Error(`не найден plan.json плана ${entry.id}: ${file}`)
+  const plan = await readJsonStrict(file)
+  if (!plan) throw new StateFileError(file, 'plan.json пуст')
   plan._dir = entry.dir
   return validatePlan(plan)
 }
@@ -185,40 +300,58 @@ export async function loadPlan(workspace, ref, options = {}) {
 
 export async function createPlan(workspace, options = {}) {
   const { planDir = DEFAULT_PLAN_DIR, sessionId } = options
-  return withLock(`registry:${path.resolve(workspace)}:${planDir}`, async () => {
-    const registry = await readRegistryRaw(workspace, planDir)
-    const id = pad(registry.nextPlanNumber)
-    const baseSlug = slugify(options.slug || options.title || 'plan', 'plan')
-    const used = new Set(registry.plans.map((entry) => entry.slug.toLowerCase()))
-    let slug = baseSlug
-    for (let i = 2; used.has(slug); i += 1) slug = `${baseSlug}-${i}`
-    const dir = `${id}-${slug}`
-    const now = nowIso()
-    const plan = {
-      schemaVersion: PLAN_SCHEMA,
-      id,
-      slug,
-      title: ensureString(options.title || 'Новый план', 'title'),
-      summary: typeof options.summary === 'string' ? options.summary.trim() : '',
-      revision: 0,
-      approvedRevision: null,
-      nextFeatureNumber: 1,
-      stages: [{ id: 'main', title: 'Основной этап', description: '', order: 1 }],
-      features: [],
-    }
-    validatePlan(plan)
-    const planPath = path.join(planRootOf(workspace, planDir), dir)
-    await mkdir(path.join(planPath, 'features'), { recursive: true })
-    await mkdir(path.join(planPath, '.dplan'), { recursive: true })
-    const { _dir, ...stored } = { ...plan, _dir: dir }
-    await writeJsonAtomic(path.join(planPath, 'plan.json'), stored)
-    registry.nextPlanNumber += 1
-    registry.plans.push({ id, slug, title: plan.title, dir, createdAt: now })
-    await saveRegistry(workspace, planDir, registry)
-    if (sessionId) await bindSession(workspace, id, sessionId, { planDir })
-    plan._dir = dir
-    return plan
-  })
+  return withLock(`registry:${path.resolve(workspace)}:${planDir}`, () =>
+    withFileLock(lockDir(workspace, planDir, 'registry'), async () => {
+      const registry = await readRegistryRaw(workspace, planDir)
+      const id = pad(registry.nextPlanNumber)
+      if (registry.plans.some((entry) => entry.id === id)) {
+        throw new StateFileError(registryPath(workspace, planDir), `номер плана ${id} уже занят в реестре`)
+      }
+      const baseSlug = slugify(options.slug || options.title || 'plan', 'plan')
+      const used = new Set(registry.plans.map((entry) => entry.slug.toLowerCase()))
+      let slug = baseSlug
+      for (let i = 2; used.has(slug); i += 1) slug = `${baseSlug}-${i}`
+      const dir = `${id}-${slug}`
+      const now = nowIso()
+      const plan = {
+        schemaVersion: PLAN_SCHEMA,
+        id,
+        slug,
+        title: ensureString(options.title || 'Новый план', 'title'),
+        summary: typeof options.summary === 'string' ? options.summary.trim() : '',
+        revision: 0,
+        approvedRevision: null,
+        nextFeatureNumber: 1,
+        decisions: [],
+        stages: [{ id: 'main', title: 'Основной этап', description: '', order: 1 }],
+        features: [],
+      }
+      validatePlan(plan)
+      const planPath = path.join(planRootOf(workspace, planDir), dir)
+      if (exists(planPath)) {
+        throw new StateFileError(planPath, 'каталог нового плана уже существует; перезапись запрещена')
+      }
+      registry.nextPlanNumber += 1
+      const entry = { id, slug, title: plan.title, dir, createdAt: now, state: 'provisioning' }
+      registry.plans.push(entry)
+      // Reserve the number durably before creating files. A crash leaves an
+      // inspectable provisioning entry and can never overwrite an old plan.
+      await saveRegistry(workspace, planDir, registry)
+      try {
+        await mkdir(planPath)
+        await mkdir(path.join(planPath, 'features'))
+        await mkdir(path.join(planPath, '.dplan'))
+        const { _dir, ...stored } = { ...plan, _dir: dir }
+        await writeJsonAtomic(path.join(planPath, 'plan.json'), stored)
+        entry.state = 'ready'
+        await saveRegistry(workspace, planDir, registry)
+      } catch (error) {
+        throw new Error(`план ${id} зарезервирован, но не создан: ${error.message}. Исправьте причину и повторите создание; номер не переиспользуется.`, { cause: error })
+      }
+      if (sessionId) await bindSession(workspace, id, sessionId, { planDir })
+      plan._dir = dir
+      return plan
+    }))
 }
 
 function storedPlan(plan) {
@@ -240,24 +373,29 @@ export function planFilePath(workspace, planDir, plan, ...parts) {
 
 export async function mutatePlan(workspace, ref, mutate, { planDir = DEFAULT_PLAN_DIR, bump = true } = {}) {
   const plan = await loadPlan(workspace, ref, { planDir })
-  return withLock(`plan:${path.resolve(workspace)}:${planDir}:${plan.id}`, async () => {
-    const current = await loadPlan(workspace, plan.id, { planDir })
-    const before = JSON.stringify(storedPlan(current))
-    const result = await mutate(current)
-    validatePlan(current)
-    if (JSON.stringify(storedPlan(current)) !== before) {
-      if (bump) current.revision += 1
-      await savePlan(workspace, current, { planDir })
-      const registry = await readRegistryRaw(workspace, planDir)
-      const entry = registry.plans.find((item) => item.id === current.id)
-      if (entry && (entry.title !== current.title || entry.slug !== current.slug)) {
-        entry.title = current.title
-        entry.slug = current.slug
-        await saveRegistry(workspace, planDir, registry)
+  return withLock(`plan:${path.resolve(workspace)}:${planDir}:${plan.id}`, () =>
+    withFileLock(lockDir(workspace, planDir, `plan-${plan.id}`), async () => {
+      const current = await loadPlan(workspace, plan.id, { planDir })
+      const before = JSON.stringify(storedPlan(current))
+      const result = await mutate(current)
+      normalizePlan(current)
+      validatePlan(current)
+      if (JSON.stringify(storedPlan(current)) !== before) {
+        if (bump) current.revision += 1
+        await savePlan(workspace, current, { planDir })
+        await withLock(`registry:${path.resolve(workspace)}:${planDir}`, () =>
+          withFileLock(lockDir(workspace, planDir, 'registry'), async () => {
+            const registry = await readRegistryRaw(workspace, planDir)
+            const entry = registry.plans.find((item) => item.id === current.id)
+            if (entry && (entry.title !== current.title || entry.slug !== current.slug)) {
+              entry.title = current.title
+              entry.slug = current.slug
+              await saveRegistry(workspace, planDir, registry)
+            }
+          }))
       }
-    }
-    return result === undefined ? current : result
-  })
+      return result === undefined ? current : result
+    }))
 }
 
 export async function updatePlanMeta(workspace, ref, patch, options = {}) {
@@ -290,7 +428,10 @@ export async function upsertStage(workspace, ref, input, options = {}) {
 export async function upsertFeature(workspace, ref, input, options = {}) {
   return mutatePlan(workspace, ref, (plan) => {
     let feature
-    if (input.id) feature = plan.features.find((item) => item.id === input.id)
+    if (input.id) {
+      feature = plan.features.find((item) => item.id === input.id)
+      if (!feature) throw new Error(`фича ${input.id} не найдена; обновление по неизвестному ID запрещено`)
+    }
     if (feature) {
       if (input.title !== undefined) feature.title = ensureString(input.title, 'feature.title')
       if (input.purpose !== undefined) feature.purpose = String(input.purpose ?? '').trim()
@@ -325,12 +466,62 @@ export async function upsertFeature(workspace, ref, input, options = {}) {
         outOfScope: ensureStringArray(input.outOfScope, 'feature.outOfScope'),
         dependencies: ensureStringArray(input.dependencies, 'feature.dependencies'),
         doneWhen: ensureStringArray(input.doneWhen, 'feature.doneWhen'),
+        openQuestions: [],
         spec: null,
       }
       plan.features.push(feature)
       plan.nextFeatureNumber += 1
     }
     plan.features.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+    return plan
+  }, options)
+}
+
+export async function recordDecision(workspace, ref, input, options = {}) {
+  return mutatePlan(workspace, ref, (plan) => {
+    const id = input.id || `D-${pad((plan.decisions?.length ?? 0) + 1)}`
+    if (plan.decisions?.some((item) => item.id === id)) throw new Error(`решение ${id} уже существует`)
+    const record = {
+      id,
+      text: ensureString(input.text, 'decision.text'),
+      source: input.source ?? 'user',
+      evidence: ensureString(input.evidence, 'decision.evidence'),
+      featureIds: ensureStringArray(input.featureIds, 'decision.featureIds'),
+    }
+    if (!DECISION_SOURCES.has(record.source)) throw new Error('decision.source: ожидается user, plan или project')
+    plan.decisions.push(record)
+    return plan
+  }, options)
+}
+
+export async function setOpenQuestions(workspace, ref, featureRef, questions, options = {}) {
+  return mutatePlan(workspace, ref, (plan) => {
+    const feature = resolveFeature(plan, featureRef)
+    const existing = feature.openQuestions ?? []
+    const next = (Array.isArray(questions) ? questions : []).map((question, index) => ({
+      id: question.id || `Q-${pad(index + 1)}`,
+      question: ensureString(question.question, 'openQuestion.question'),
+      blocking: question.blocking !== false,
+      ...(typeof question.whyBlocking === 'string' && question.whyBlocking.trim() !== ''
+        ? { whyBlocking: question.whyBlocking.trim() }
+        : {}),
+    }))
+    if (next.length === existing.length && JSON.stringify(next) === JSON.stringify(existing)) return plan
+    feature.openQuestions = next
+    delete feature.clarificationsReviewedAt
+    return plan
+  }, options)
+}
+
+export async function markClarificationsReviewed(workspace, ref, featureRef, options = {}) {
+  return mutatePlan(workspace, ref, (plan) => {
+    const features = featureRef ? [resolveFeature(plan, featureRef)] : plan.features
+    for (const feature of features) {
+      if ((feature.openQuestions ?? []).some((question) => question.blocking)) {
+        throw new Error(`нельзя отметить уточнения фичи ${feature.id}: есть блокирующие открытые вопросы`)
+      }
+      feature.clarificationsReviewedAt = nowIso()
+    }
     return plan
   }, options)
 }
@@ -369,6 +560,11 @@ export async function setApprovedRevision(workspace, ref, revision, options = {}
     if (!Number.isInteger(revision) || revision < 0 || revision > plan.revision) {
       throw new Error('нельзя одобрить несуществующую ревизию')
     }
+    const readiness = planReadiness(plan)
+    if (!readiness.ok) {
+      const details = readiness.errors.slice(0, 5).map((item) => item.message).join('; ')
+      throw new Error(`план не готов к Approve: ${details}`)
+    }
     plan.approvedRevision = revision
     return plan
   }, { ...options, bump: false })
@@ -385,7 +581,7 @@ export function resolvePlanPath(workspace, planDir, plan, ...parts) {
 export async function readSessionBinding(workspace, sessionId, options = {}) {
   const { planDir = DEFAULT_PLAN_DIR } = options
   if (!sessionId) return null
-  const value = await readJson(path.join(sessionDir(workspace, planDir), `${safePart(sessionId)}.json`), null)
+  const value = await readJsonStrict(path.join(sessionDir(workspace, planDir), `${safePart(sessionId)}.json`), null)
   return value?.planId ? value : null
 }
 
@@ -405,28 +601,41 @@ export async function bindSessionToPlan(workspace, planId, sessionId, options = 
 export async function clearSessionBinding(workspace, sessionId, options = {}) {
   const { planDir = DEFAULT_PLAN_DIR } = options
   const file = path.join(sessionDir(workspace, planDir), `${safePart(sessionId)}.json`)
-  if (exists(file)) await writeFileAtomic(file, '')
+  await rm(file, { force: true })
 }
 
 export async function readEditorLock(workspace, planDir, plan) {
-  return readJson(path.join(planDirOf(workspace, planDir, plan), '.dplan', 'editor.json'), null)
+  return readJsonStrict(path.join(planDirOf(workspace, planDir, plan), '.dplan', 'editor.json'), null)
 }
 
 export async function acquireEditor(workspace, planDir, plan, sessionId, options = {}) {
-  const file = path.join(planDirOf(workspace, planDir, plan), '.dplan', 'editor.json')
-  const current = await readJson(file, null)
-  if (current?.sessionId && current.sessionId !== sessionId && current.active === true && !options.force) {
-    return { ok: false, current }
-  }
-  const next = { sessionId, active: true, acquiredAt: nowIso() }
-  await writeJsonAtomic(file, next)
-  return { ok: true, lock: next }
+  const root = planDirOf(workspace, planDir, plan)
+  return withLock(`editor:${path.resolve(workspace)}:${planDir}:${plan.id}`, () =>
+    withFileLock(path.join(root, '.dplan', 'locks', 'editor'), async () => {
+      const file = path.join(root, '.dplan', 'editor.json')
+      const current = await readJsonStrict(file, null)
+      if (options.expectedGeneration !== undefined && (current?.generation ?? 0) !== options.expectedGeneration) {
+        return { ok: false, retry: true, current }
+      }
+      if (current?.sessionId && current.sessionId !== sessionId && current.active === true && !options.force) {
+        return { ok: false, current }
+      }
+      const next = { sessionId, active: true, generation: (current?.generation ?? 0) + 1, acquiredAt: nowIso() }
+      await writeJsonAtomic(file, next)
+      return { ok: true, lock: next }
+    }))
 }
 
 export async function releaseEditor(workspace, planDir, plan, sessionId) {
-  const file = path.join(planDirOf(workspace, planDir, plan), '.dplan', 'editor.json')
-  const current = await readJson(file, null)
-  if (current?.sessionId === sessionId) await writeJsonAtomic(file, { sessionId: null, active: false, releasedAt: nowIso() })
+  const root = planDirOf(workspace, planDir, plan)
+  await withLock(`editor:${path.resolve(workspace)}:${planDir}:${plan.id}`, () =>
+    withFileLock(path.join(root, '.dplan', 'locks', 'editor'), async () => {
+      const file = path.join(root, '.dplan', 'editor.json')
+      const current = await readJsonStrict(file, null)
+      if (current?.sessionId === sessionId) {
+        await writeJsonAtomic(file, { sessionId: null, active: false, generation: (current.generation ?? 0) + 1, releasedAt: nowIso() })
+      }
+    }))
 }
 
 export async function markEditorInactiveForSession(workspace, planDir, sessionId) {
@@ -440,21 +649,24 @@ export async function markEditorInactiveForSession(workspace, planDir, sessionId
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
     const file = path.join(root, entry.name, '.dplan', 'editor.json')
-    const lock = await readJson(file, null)
+    let lock
+    try { lock = await readJsonStrict(file, null) } catch { continue }
     if (lock?.sessionId === sessionId && lock.active === true) {
-      await writeJsonAtomic(file, { sessionId: null, active: false, releasedAt: nowIso() })
+      await writeJsonAtomic(file, { sessionId: null, active: false, generation: (lock.generation ?? 0) + 1, releasedAt: nowIso() })
     }
   }
 }
 
 export async function readAutoState(workspace, planDir, plan) {
   const file = path.join(planDirOf(workspace, planDir, plan), '.dplan', 'auto.json')
-  const state = await readJson(file, null)
+  const state = await readJsonStrict(file, null)
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     mode: 'manual',
     controllerSessionId: null,
     autoReturn: false,
+    generation: 0,
+    pendingAction: null,
     queue: [],
     runs: {},
     ...(state ?? {}),
@@ -463,7 +675,7 @@ export async function readAutoState(workspace, planDir, plan) {
 
 export async function writeAutoState(workspace, planDir, plan, state) {
   const file = path.join(planDirOf(workspace, planDir, plan), '.dplan', 'auto.json')
-  await writeJsonAtomic(file, { ...state, schemaVersion: 1 })
+  await writeJsonAtomic(file, { ...state, schemaVersion: 2 })
   return state
 }
 
@@ -540,9 +752,23 @@ export function renderViews(plan, statuses = {}, decisions = []) {
     '',
     `**План:** ${plan.id}-${plan.slug} · **Ревизия:** ${plan.revision} · **Одобрение:** ${approved ? `ревизия ${plan.approvedRevision}` : 'не одобрен или устарело'}`,
     '',
-    '## Прогресс',
-    '',
   ]
+  const planDecisions = plan.decisions ?? []
+  if (planDecisions.length > 0) {
+    lines.push('## Зафиксированные решения', '')
+    for (const decision of planDecisions) lines.push(`- **${decision.id}** — ${decision.text} (${decision.evidence})`)
+    lines.push('')
+  }
+  const openQuestions = plan.features.flatMap((feature) => (feature.openQuestions ?? [])
+    .map((question) => ({ featureId: feature.id, ...question })))
+  if (openQuestions.length > 0) {
+    lines.push('## Открытые вопросы', '')
+    for (const question of openQuestions) {
+      lines.push(`- ${question.blocking ? '**Блокирует**' : 'Не блокирует'} · ${question.featureId} · ${question.id}: ${question.question}`)
+    }
+    lines.push('')
+  }
+  lines.push('## Прогресс', '')
   if (progress.total === 0) lines.push('_В плане пока нет фич._')
   else lines.push(`Завершено **${progress.done} из ${progress.total}** (${progress.percent}%).`)
   lines.push('', ...['new', 'planned', 'in_progress', 'done', 'unknown']
@@ -564,6 +790,7 @@ export function renderViews(plan, statuses = {}, decisions = []) {
   for (const feature of plan.features) {
     const key = featureStatusKey(feature, statuses)
     const stage = plan.stages.find((item) => item.id === feature.stageId)
+    const featureDecisions = planDecisions.filter((decision) => (decision.featureIds ?? []).length === 0 || decision.featureIds.includes(feature.id))
     const card = [
       '<!-- Generated by dsh-dplan from plan.json. Do not edit manually; use /dplan sync force. -->',
       `# ${feature.id} — ${feature.title}`,
@@ -591,6 +818,18 @@ export function renderViews(plan, statuses = {}, decisions = []) {
       '## Критерии готовности',
       '',
       mdList(feature.doneWhen),
+      '',
+      '## Зафиксированные решения',
+      '',
+      featureDecisions.length === 0 ? '_не задано_' : featureDecisions.map((decision) => `- **${decision.id}** — ${decision.text} (${decision.evidence})`).join('\n'),
+      '',
+      '## Открытые вопросы',
+      '',
+      (feature.openQuestions ?? []).length === 0
+        ? '_нет_'
+        : feature.openQuestions.map((question) => `- ${question.blocking ? '**Блокирует**' : 'Не блокирует'} · ${question.id}: ${question.question}`).join('\n'),
+      '',
+      `**Уточнения проверены:** ${feature.clarificationsReviewedAt ?? 'нет'}`,
       '',
     ].join('\n')
     files[`features/${feature.id}.md`] = card
