@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="dplane — маршрут на листе к янтарному play">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="1" stop-color="#13233f"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbfdff"/>
+      <stop offset="1" stop-color="#e9effb"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1a3760"/>
+      <stop offset="1" stop-color="#0f2f4a"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb454" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#ffb454" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#02060f" flood-opacity="0.45"/>
+    </filter>
+    <filter id="softS" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#02060f" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="1.5" y="1.5" width="509" height="509" rx="110.5" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
+
+  <g filter="url(#soft)">
+    <path d="M169 104 H314 L361 151 V388 A20 20 0 0 1 341 408 H169 A20 20 0 0 1 149 388 V124 A20 20 0 0 1 169 104 Z" fill="url(#paper)"/>
+    <path d="M314 104 V131 A20 20 0 0 0 334 151 H361 Z" fill="#d3ddf2"/>
+  </g>
+
+  <!-- route drawn on the plan sheet -->
+  <path d="M184 336 C 224 348 234 286 270 276 C 306 266 316 322 344 350 C 358 364 376 376 392 386"
+        fill="none" stroke="url(#ink)" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="184" cy="336" r="12" fill="#fbfdff" stroke="#12233f" stroke-width="9"/>
+  <circle cx="270" cy="276" r="12" fill="#fbfdff" stroke="#12233f" stroke-width="9"/>
+
+  <!-- the route ends at the amber play badge: no separate corner badge -->
+  <circle cx="394" cy="392" r="118" fill="url(#halo)"/>
+  <g filter="url(#softS)">
+    <circle cx="394" cy="392" r="48" fill="url(#amber)"/>
+  </g>
+  <g transform="translate(397 392)">
+    <path d="M-13 -19 L22 0 L-13 19 Z" fill="#ffffff" stroke="#ffffff" stroke-width="6" stroke-linejoin="round"/>
+  </g>
+</svg>

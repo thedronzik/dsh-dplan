@@ -70,14 +70,36 @@
     },
     {
       "id": "AUTO-GATE-01",
-      "title": "Автономные гейты только по чистому типизированному статусу",
+      "title": "Автономные гейты только по чистому статусу и совместимому протоколу",
       "effect": "strengthen",
       "strength": "hard",
       "audience": "model",
-      "statement": "Авторежим вызывает /dspec build или /dspec accept только при актуальном одобрении, поддержанных возможностях dspecStatus, отсутствии блокирующих вопросов, блокеров, предупреждений, FAIL/NOT TESTED и устаревшего отчёта. accept force и системные approval не выдаются.",
-      "mechanism": "Autopilot.exactGateProblem; capabilities, blockers, warnings, openQuestions и gates.g2.reportFresh без regex по тексту.",
-      "sources": ["src/autopilot.js", "src/service.js", "src/dspec.js"],
-      "tests": ["test/autopilot.test.mjs", "test/dspec.test.mjs", "test/reliability.test.mjs"]
+      "statement": "Авторежим вызывает точные /dspec build или /dspec accept только при совместимом runtime-сервисе dspecProtocol, актуальном одобрении и capability structured-gates. /dspec build разрешён только при gates.g1.ready и отсутствии настоящих вопросов, блокеров и предупреждений; /dspec accept — только при gates.g2.ready, свежем отчёте, всех AC = PASS и отсутствии настоящих вопросов и блокеров. FAIL, NOT TESTED, устаревший отчёт, вопрос или отсутствие capability паркуют фичу без разрешающей команды; несовместимый dspecProtocol переводит авторежим в ручной. accept force и системные approval не выдаются.",
+      "mechanism": "Autopilot: inspectDspecProtocol перед запуском, продолжением, гейтами и применением результата; exactGateProblem проверяет capability structured-gates, gates.g1/g2, blockers, warnings и openQuestions отдельно. Без regex по тексту.",
+      "sources": ["src/autopilot.js", "src/service.js", "src/dspec.js", "src/dspec-protocol.js"],
+      "tests": ["test/autopilot.test.mjs", "test/dspec.test.mjs", "test/reliability.test.mjs", "test/dspec-protocol-integration.test.mjs"]
+    },
+    {
+      "id": "AUTO-RECOVERY-01",
+      "title": "Нечитаемая сессия восстанавливается новым чистым чатом",
+      "effect": "strengthen",
+      "strength": "hard",
+      "audience": "system",
+      "statement": "Если состояние сессии фичи нечитаемо, авторежим паркует фичу с кодом session-unreadable, сохраняет spec.sessionId и не перезаписывает журнал сессии. Продолжение выполняется только явной командой /dplan continue в новом чистом чате; в активном auto она разрешена именно для нечитаемой сессии. Статус и панель показывают причину парковки, требуемое действие оператора и число автоматических и ручных гейтов.",
+      "mechanism": "featureSessionState возвращает unreadable при ошибке controller.state/resolveAgent; prepareTick паркует с session-unreadable; continueFeatureLocked разрешает ручное продолжение в auto только при unreadable; operatorActionFor и panelSnapshot отдают причину и действие.",
+      "sources": ["src/autopilot.js", "src/service.js", "src/roadmap.js", "client.js"],
+      "tests": ["test/reliability.test.mjs", "test/dspec-protocol-integration.test.mjs", "test/workspace.test.mjs"]
+    },
+    {
+      "id": "PLAN-BUDGET-01",
+      "title": "Объём и ревизии планирования ограничены бюджетом",
+      "effect": "guide",
+      "strength": "soft",
+      "audience": "model",
+      "statement": "Планировщик выбирает size плана (small 2–4 фичи, medium 4–6, large без искусственного ограничения), считает фичу самостоятельным пользовательским результатом и включает сквозные требования в AC функциональных фич. Валидатор предупреждает о превышении бюджета, переразмеренных карточках и фиче, зависящей от всех остальных без собственных пользовательских AC. После 2–3 содержательных правок без нового требования план представляется на Approve; readiness проверяется по изменённым фичам, а повторный validate неизменённой ревизии компактен.",
+      "mechanism": "plan.size в validatePlan/updatePlanMeta; planReadiness добавляет предупреждения plan-budget-size, cross-cutting-feature, plan-budget и feature-budget; planTool возвращает компактный get, scoped readiness и approveRecommended после 3 правок без требования.",
+      "sources": ["src/planning.js", "src/roadmap.js", "src/service.js", "src/tools.js"],
+      "tests": ["test/roadmap.test.mjs", "test/planning.test.mjs"]
     },
     {
       "id": "AUTO-ARBITER-01",
@@ -96,10 +118,10 @@
       "effect": "restrict",
       "strength": "hard",
       "audience": "system",
-      "statement": "Тики, запуски и записи автосостояния сериализованы; manual и устаревание одобрения увеличивают поколение и не могут быть перезаписаны запоздавшим тиком. Уже начатый ход dspec не отменяется, но его результат не авто-принимается.",
-      "mechanism": "withControl, generation, pendingAction, перепроверка после await; Autopilot.tick.",
+      "statement": "Тики, запуски и записи автосостояния сериализованы; manual, несовместимый dspecProtocol и устаревание одобрения увеличивают поколение и не могут быть перезаписаны запоздавшим тиком. Уже начатый ход dspec не отменяется, но его результат не авто-принимается.",
+      "mechanism": "withControl, generation, pendingAction, inspectDspecProtocol до и после await; Autopilot.tick.",
       "sources": ["src/autopilot.js", "src/service.js", "src/lock.js"],
-      "tests": ["test/reliability.test.mjs"]
+      "tests": ["test/reliability.test.mjs", "test/dspec-protocol-integration.test.mjs"]
     },
     {
       "id": "AUTO-RESUME-01",
@@ -107,8 +129,8 @@
       "effect": "strengthen",
       "strength": "hard",
       "audience": "system",
-      "statement": "Пауза не является окончательной: после снятия вопроса, блокера или иной причины при всё ещё активном auto фича возвращается в работу. Ошибки запуска видны в статусе и очереди; их повтор требует явного /dplan auto. Ручной режим и устаревшее одобрение также требуют явного /dplan auto.",
-      "mechanism": "runs[].state/parkedReason/parkCode пересматриваются каждым тиком; autoReturn завершает конечную очередь.",
+      "statement": "Пауза не является окончательной: после снятия вопроса, блокера или иной причины при всё ещё активном auto фича возвращается в работу, а независимые фичи продолжаются. Пока есть очередь, активные или припаркованные фичи, mode=auto не переводится в manual; autoReturn срабатывает только при пустой очереди и завершённых всех фичах. После ручного ответа, /dspec build или /dspec accept следующий тик продолжает работу без повторного /dplan auto. Явный /dplan manual немедленно отключает автономию, а ошибки запуска требуют явного /dplan auto.",
+      "mechanism": "runs[].state/parkedReason/parkCode пересматриваются каждым тиком; autoReturn требует пустую очередь и все статусы done; appendDecision пишет причины start/build/accept/park/protocol-manual/no-progress, счётчики гейтов хранятся в auto.json.",
       "sources": ["src/autopilot.js"],
       "tests": ["test/reliability.test.mjs"]
     },
@@ -125,14 +147,14 @@
     },
     {
       "id": "CTX-ISOLATION-01",
-      "title": "Отдельные сессии для планирования и фич",
+      "title": "Отдельные чистые чаты для новой работы и продолжения",
       "effect": "guide",
       "strength": "soft",
       "audience": "model",
-      "statement": "Фича запускается в независимой сессии и получает функциональную карточку с маркером, а не историю планирования и прочитанный планировщиком код.",
-      "mechanism": "sessionController.create + commands.execute('/dspec new …'); без parent-сессии и без копирования чата.",
-      "sources": ["src/service.js", "src/dspec.js"],
-      "tests": ["test/autopilot.test.mjs"]
+      "statement": "Новая работа начинается в новом чистом чате командой /dspec new с карточкой и маркером. Продолжение открывает новый чистый чат и выполняет /dspec continue с явным ID без запуска модели. В dspec-сессию не отправляются developer-промпты, собственный build-промпт и /dspec switch.",
+      "mechanism": "sessionController.create + commands.execute только с разрешёнными командами; sessionController.prompt для dspec не используется; системные секции dplan в dspec-сессии пусты.",
+      "sources": ["src/service.js", "src/dspec.js", "index.js"],
+      "tests": ["test/autopilot.test.mjs", "test/dspec-protocol-integration.test.mjs", "test/dspec.test.mjs"]
     },
     {
       "id": "PROJECT-BOUNDARY-01",
@@ -155,6 +177,39 @@
       "mechanism": "scripts/agent-contract.mjs --check; отпечаток фактов и проверка источников/тестов.",
       "sources": ["src/planning.js", "src/commands.js", "src/tools.js"],
       "tests": ["test/contract.test.mjs"]
+    },
+    {
+      "id": "DSPEC-PROTOCOL-01",
+      "title": "Совместимость с dspecProtocol проверяется в runtime",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "system",
+      "statement": "Перед запуском, продолжением и авто-действиями dplan запрашивает runtime-сервис dspecProtocol, проверяет protocolVersion, capabilities и describe(), включая совместимый major, нужные возможности и правила. При отсутствии сервиса, несовместимом major, нехватке возможностей или противоречивом описании автоматические действия переходят в ручной режим. Контракт не копируется, внутренности установленного dspec не читаются, dspecStatus используется независимо и как раньше.",
+      "mechanism": "inspectDspecProtocol(ctx) на каждом действии без кеша; проверка major 1, возможностей, команд, правил, writePolicy и согласованности describe/checkCompatibility; при отказе service/autopilot пауза auto.",
+      "sources": ["src/dspec-protocol.js", "src/service.js", "src/autopilot.js"],
+      "tests": ["test/dspec-protocol.test.mjs", "test/dspec-protocol-integration.test.mjs", "test/reliability.test.mjs"]
+    },
+    {
+      "id": "DSPEC-COMMAND-01",
+      "title": "Состояние dspec меняют только разрешённые команды по статусу",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "model",
+      "statement": "Свободный текст и фразы вроде «можешь менять код» не являются разрешением на запись и не запускают реализацию. dplan не присылает собственный build-промпт или developer-промпт: /dspec build отправляется только точной командой при стадии ready, актуальном одобрении и совместимом протоколе; /dspec accept — только на review. /dspec switch и /dspec plan интеграцией не используются.",
+      "mechanism": "runDspecCommand/assertDspecCommand допускают только /dspec new, /dspec continue ID, точные /dspec build и /dspec accept; авторешение использует типизированный статус, не текст; controller.prompt для dspec-сессий не вызывается.",
+      "sources": ["src/dspec.js", "src/service.js", "src/autopilot.js"],
+      "tests": ["test/dspec-protocol-integration.test.mjs", "test/dspec-protocol.test.mjs", "test/autopilot.test.mjs", "test/reliability.test.mjs"]
+    },
+    {
+      "id": "DSPEC-PRESERVE-01",
+      "title": "request.md и маркер dplan остаются нетронутыми",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "system",
+      "statement": "dplan не изменяет request.md, маркер dplan:feature/plan, state.json и другие артефакты dspec. Маркер передаётся только при новом /dspec new; продолжение использует явный ID и обновляет лишь ссылку на текущую сессию в плане.",
+      "mechanism": "composeDspecContinueCommand не включает карточку/маркер; dplan не пишет файлы спеки; mutatePlan с bump false меняет только feature.spec.sessionId; старые сессии остаются нетронутыми.",
+      "sources": ["src/service.js", "src/dspec.js"],
+      "tests": ["test/dspec-protocol-integration.test.mjs", "test/dspec.test.mjs"]
     }
   ]
 }

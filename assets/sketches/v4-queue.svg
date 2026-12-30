@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="dplane — очередь фич, активная запускается">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="1" stop-color="#13233f"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#2fc9b4"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb454" stop-opacity="0.40"/>
+      <stop offset="1" stop-color="#ffb454" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#02060f" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="1.5" y="1.5" width="509" height="509" rx="110.5" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
+
+  <circle cx="404" cy="132" r="104" fill="url(#halo)"/>
+
+  <!-- queue: two waiting features -->
+  <rect x="116" y="264" width="240" height="64" rx="32" fill="#142746" stroke="#2b4776" stroke-width="3"/>
+  <circle cx="156" cy="296" r="10" fill="#4f74a8"/>
+  <rect x="184" y="288" width="126" height="16" rx="8" fill="#3b5b8c"/>
+
+  <rect x="116" y="348" width="240" height="64" rx="32" fill="#142746" stroke="#2b4776" stroke-width="3"/>
+  <circle cx="156" cy="380" r="10" fill="#4f74a8"/>
+  <rect x="184" y="372" width="96" height="16" rx="8" fill="#3b5b8c"/>
+
+  <!-- active feature: next one, already running -->
+  <g filter="url(#soft)">
+    <rect x="140" y="152" width="240" height="76" rx="38" fill="url(#accent)"/>
+  </g>
+  <path d="M180 171 L180 209 L212 190 Z" fill="#0c1930" stroke="#0c1930" stroke-width="6" stroke-linejoin="round"/>
+  <rect x="232" y="182" width="112" height="16" rx="8" fill="#ffffff" fill-opacity="0.94"/>
+
+  <!-- launch beacon -->
+  <g filter="url(#soft)">
+    <circle cx="406" cy="130" r="36" fill="url(#amber)"/>
+  </g>
+  <path d="M393 143 L419 117 M397 117 H419 V139" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

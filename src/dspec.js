@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { exists, readJson, relativeInside, safePart } from './util.js'
@@ -45,6 +46,17 @@ export async function readSessionPointer(workspace, sessionId) {
   if (!sessionId) return null
   const file = path.resolve(workspace, '.dspec', 'sessions', `${safePart(sessionId)}.json`)
   return readJson(file, null)
+}
+
+export function hasDspecSessionPointer(workspace, sessionId) {
+  if (!sessionId) return false
+  try {
+    const file = path.resolve(workspace, '.dspec', 'sessions', `${safePart(sessionId)}.json`)
+    const value = JSON.parse(readFileSync(file, 'utf8'))
+    return typeof value?.spec === 'string' && value.spec.trim() !== ''
+  } catch {
+    return false
+  }
 }
 
 export async function readSpecStateFile(specDir) {
@@ -211,13 +223,21 @@ export async function statusesForPlan(workspace, plan, options = {}) {
         if (fromProvider && typeof fromProvider.stage === 'string') {
           const blocked = Array.isArray(fromProvider.blockers) ? fromProvider.blockers.length > 0
             : Array.isArray(fromProvider.problems) && fromProvider.problems.length > 0
+          const stage = normalizeDspecStage(fromProvider.stage)
+          const acceptedAt = typeof fromProvider.acceptedAt === 'string' ? fromProvider.acceptedAt.trim() : ''
+          const done = acceptedAt !== '' || stage === 'done'
+          const residual = blocked ? (Array.isArray(fromProvider.blockers) ? fromProvider.blockers : fromProvider.problems) : []
+          const warningText = residual.length > 0
+            ? `предупреждения dspec после завершения: ${residual.slice(0, 2).map((item) => item?.message ?? item?.code ?? String(item)).join('; ')}`
+            : ''
           status = {
-            key: blocked && normalizeDspecStage(fromProvider.stage) === 'done' ? 'unknown' : coarseFromStage(fromProvider.stage, { acceptedAt: fromProvider.acceptedAt ?? '' }),
-            stage: normalizeDspecStage(fromProvider.stage),
-            reason: blocked ? 'есть структурированные блокировки dspec' : '',
+            key: done ? 'done' : tokenKey(stage, acceptedAt, blocked),
+            stage,
+            reason: done ? warningText : (blocked ? 'есть структурированные блокировки dspec' : ''),
             source: 'provider',
             raw: fromProvider,
           }
+          if (done && residual.length > 0) status.warnings = residual
         } else {
           const read = await readSpecStateFile(loc.dir)
           snapshots[loc.rel] = read
@@ -244,6 +264,11 @@ export async function statusesForPlan(workspace, plan, options = {}) {
     statuses[feature.id] = status
   }
   return { statuses, links, snapshots, providerUsed: providerStatus !== null }
+}
+
+function tokenKey(stage, acceptedAt, blocked) {
+  if (blocked) return 'unknown'
+  return coarseFromStage(stage, { acceptedAt })
 }
 
 export function featureRequestText(plan, feature) {
@@ -275,4 +300,38 @@ export function featureRequestText(plan, feature) {
 
 export function composeDspecNewCommand(plan, feature) {
   return `/dspec new ${featureRequestText(plan, feature)}`
+}
+
+export const DSPEC_BUILD_COMMAND = '/dspec build'
+export const DSPEC_ACCEPT_COMMAND = '/dspec accept'
+
+export function specIdFromDir(dir) {
+  const normalized = String(dir ?? '').replaceAll('\\', '/').replace(/\/+$/u, '')
+  const id = normalized.split('/').pop() ?? ''
+  if (id === '' || /[\r\n]/u.test(id)) throw new Error('не удалось определить явный ID спеки dspec')
+  return id
+}
+
+export function composeDspecContinueCommand(specId) {
+  const id = String(specId ?? '').trim()
+  if (id === '' || /[\r\n]/u.test(id)) throw new Error('для /dspec continue нужен явный однострочный ID спеки')
+  return `/dspec continue ${id}`
+}
+
+export function dspecCommandKind(line) {
+  if (typeof line !== 'string') return null
+  if (line === DSPEC_BUILD_COMMAND) return 'build'
+  if (line === DSPEC_ACCEPT_COMMAND) return 'accept'
+  if (line.startsWith('/dspec new ') && line.trim().length > '/dspec new'.length) return 'new'
+  const continued = /^\/dspec continue ([^\r\n]+)$/u.exec(line)
+  if (continued && continued[1] === continued[1].trim() && continued[1] !== '') return 'continue'
+  return null
+}
+
+export function assertDspecCommand(line, expectedKind) {
+  const kind = dspecCommandKind(line)
+  if (kind !== expectedKind) {
+    throw new Error(`команда для dspec-сессии не разрешена: ожидалась ${expectedKind}`)
+  }
+  return line
 }

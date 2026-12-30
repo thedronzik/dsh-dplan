@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createPlan, setApprovedRevision, upsertFeature, loadPlan, linkFeatureSpec, markClarificationsReviewed, readDecisions, readAutoState } from '../src/roadmap.js'
 import { autoApplyRequest, planAutoTargets, recommendNext } from '../src/autopilot.js'
 import { DplanService } from '../src/service.js'
+import { compatibleProtocolService } from './protocol-fixture.mjs'
 
 function fixturePlan() {
   return {
@@ -71,6 +72,7 @@ test('сервис запускает независимую сессию оди
   const agents = new Map()
   const created = []
   const executed = []
+  const protocol = compatibleProtocolService()
   const planMode = { active: false, set(_a, active) { this.active = active }, get() { return { active: this.active } } }
   const ctx = {
     workspaceRegistry: { list: () => [] },
@@ -102,6 +104,7 @@ test('сервис запускает независимую сессию оди
     get(name) {
       if (name === 'planMode') return planMode
       if (name === 'workspaceRegistry') return this.workspaceRegistry
+      if (name === 'dspecProtocol') return protocol
       return undefined
     },
     workingDirectory: { defaultDirectory: ws },
@@ -195,16 +198,21 @@ test('auto-воркер проходит Г1 один раз и пишет ре�
   await markClarificationsReviewed(ws, '001')
   plan = await setApprovedRevision(ws, '001', (await loadPlan(ws, '001')).revision)
   const executed = []
+  const protocol = compatibleProtocolService()
   const agent = { id: 'feat-1', status: 'idle', session: { id: 'feat-1', header: { cwd: ws } } }
   const provider = {
     list: async () => ({ specs: [{
       dir: 'auth',
       stage: 'ready',
       contractVersion: 1,
-      capabilities: ['structured-blockers', 'structured-questions', 'report-freshness'],
+      capabilities: ['structured-blockers', 'structured-questions', 'report-freshness', 'structured-gates'],
       blockers: [],
       warnings: [],
       openQuestions: [],
+      gates: {
+        g1: { ready: true, blockers: [] },
+        g2: { ready: false, reportFresh: false, allPass: false, blockers: [] },
+      },
     }] }),
   }
   const ctx = {
@@ -220,6 +228,7 @@ test('auto-воркер проходит Г1 один раз и пишет ре�
     },
     get(name) {
       if (name === 'dspecStatus') return provider
+      if (name === 'dspecProtocol') return protocol
       return undefined
     },
     workingDirectory: { defaultDirectory: ws },

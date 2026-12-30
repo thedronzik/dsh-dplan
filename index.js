@@ -1,7 +1,6 @@
-import { DplanService } from './src/service.js'
+import { DplanService, workspaceDirectory } from './src/service.js'
 import { registerCommands } from './src/commands.js'
 import { registerTools } from './src/tools.js'
-import { PLANNING_POLICY } from './src/planning.js'
 import { listPlans, readAutoState } from './src/roadmap.js'
 
 export const name = 'dsh-dplan'
@@ -16,7 +15,7 @@ export function apply(ctx, config = {}) {
   ctx.systemPrompt.section({
     name: 'dsh-dplan:planning',
     order: 640,
-    text: (context) => (service.isManagedPlanning(context?.agent) ? PLANNING_POLICY : ''),
+    text: (context) => service.planningPrompt(context?.agent),
   })
   ctx.systemPrompt.section({
     name: 'dsh-dplan:orchestration',
@@ -72,20 +71,35 @@ export function apply(ctx, config = {}) {
   const discoverAuto = async () => {
     try {
       const registry = ctx.get('workspaceRegistry') ?? ctx.workspaceRegistry
-      if (!registry?.list) return
-      for (const workspace of registry.list()) {
-        if (!workspace?.path) continue
-        const plans = await listPlans(workspace.path, { planDir: service.config.planDir })
-        for (const entry of plans) {
-          if (entry.error) continue
-          const auto = await readAutoState(workspace.path, service.config.planDir, entry.plan)
-          if (auto.mode === 'auto') service.kickAuto(workspace.path, entry.id)
-        }
-      }
+      await discoverAutoTargets(registry, service)
     } catch {
       // auto discovery is best effort; commands kick it again
     }
   }
   setTimeout(() => { discoverAuto().catch(() => {}) }, 1000).unref?.()
   service.startAutoLoop()
+}
+
+export async function discoverAutoTargets(registry, service) {
+  if (typeof registry?.list !== 'function') return []
+  const kicked = []
+  for (const workspace of registry.list()) {
+    const directory = workspaceDirectory(registry, workspace)
+    if (directory === '') continue
+    let plans
+    try {
+      plans = await listPlans(directory, { planDir: service.config.planDir })
+    } catch {
+      continue
+    }
+    for (const entry of plans) {
+      if (entry.error) continue
+      const auto = await readAutoState(directory, service.config.planDir, entry.plan)
+      if (auto.mode === 'auto') {
+        service.kickAuto(directory, entry.id)
+        kicked.push({ workspace: directory, planId: entry.id })
+      }
+    }
+  }
+  return kicked
 }

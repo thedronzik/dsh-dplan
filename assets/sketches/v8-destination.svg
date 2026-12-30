@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="dplane — точка назначения с запуском">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="1" stop-color="#13233f"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#2fc9b4"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbfdff"/>
+      <stop offset="1" stop-color="#dfe9fa"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb454" stop-opacity="0.36"/>
+      <stop offset="1" stop-color="#ffb454" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#02060f" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="1.5" y="1.5" width="509" height="509" rx="110.5" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
+
+  <circle cx="328" cy="240" r="170" fill="url(#halo)"/>
+
+  <!-- dotted approach path -->
+  <path d="M112 408 C 150 406 184 392 212 368"
+        fill="none" stroke="url(#accent)" stroke-width="14" stroke-linecap="round" stroke-dasharray="0 28"/>
+
+  <!-- destination pin -->
+  <g filter="url(#soft)">
+    <path d="M328 122 C 264 122 214 172 214 236 C 214 306 328 408 328 408 C 328 408 442 306 442 236 C 442 172 392 122 328 122 Z"
+          fill="url(#paper)"/>
+  </g>
+  <!-- launch button inside the pin -->
+  <circle cx="328" cy="234" r="54" fill="url(#amber)"/>
+  <g transform="translate(332 234)">
+    <path d="M-14 -20 L24 0 L-14 20 Z" fill="#0b162c" stroke="#0b162c" stroke-width="7" stroke-linejoin="round"/>
+  </g>
+</svg>

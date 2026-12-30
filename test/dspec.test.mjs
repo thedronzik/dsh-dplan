@@ -107,6 +107,36 @@ test('предпочтение публичному dspecStatus', async (t) => {
   assert.equal(result.statuses[feature.id].source, 'provider')
 })
 
+test('done с остаточным blocker остаётся done, blocker показывается предупреждением', async (t) => {
+  const ws = await workspace(t)
+  const service = new DplanService(fakeCtx(ws), { disableTimers: true })
+  await createPlan(ws, { title: 'MVP' })
+  let plan = await upsertFeature(ws, '001', { title: 'Вход', purpose: 'Войти', scope: ['вход'], outOfScope: ['регистрация'], doneWhen: ['вход выполнен'] })
+  const feature = plan.features[0]
+  await linkFeatureSpec(ws, '001', feature.id, { dir: 'context/spec/001-auth', sessionId: 's1' }, { bump: false })
+  await mkdir(path.join(ws, 'context', 'spec', '001-auth'), { recursive: true })
+  const provider = {
+    list: async () => ({ specs: [{
+      dir: '001-auth',
+      stage: 'done',
+      acceptedAt: '2026-12-30T00:00:00Z',
+      blockers: [{ code: 'approval-stale', message: 'остаточное замечание' }],
+      warnings: [],
+      openQuestions: [],
+    }] }),
+  }
+  const result = await statusesForPlan(ws, await loadPlan(ws, '001'), { provider })
+  assert.equal(result.statuses[feature.id].key, 'done')
+  assert.equal(result.statuses[feature.id].warnings.length, 1)
+  assert.match(result.statuses[feature.id].reason, /предупреждения/u)
+
+  const ctx = fakeCtx(ws)
+  ctx.get = (name) => name === 'dspecStatus' ? provider : (name === 'planMode' ? ctx.planMode : undefined)
+  const detailed = await new DplanService(ctx, { disableTimers: true }).statusesDetailed(ws, '001')
+  assert.equal(detailed.progress.done, 1)
+  assert.equal(detailed.progress.total, 1)
+})
+
 test('маркер одного ID не совпадает с более длинным ID-префиксом', async (t) => {
   const ws = await workspace(t)
   const root = path.join(ws, 'context', 'spec')
@@ -116,4 +146,21 @@ test('маркер одного ID не совпадает с более дли�
   await writeFile(path.join(root, '002-ab', 'request.md'), '<!-- dplan:feature=001-001-ab; dplan:plan=001-mvp -->')
   assert.deepEqual(await markerDirs(ws, '001-001-a'), ['001-a'])
   assert.deepEqual(await markerDirs(ws, '001-001-ab'), ['002-ab'])
+})
+
+test('dplan не добавляет свои системные секции в dspec-сессию', async (t) => {
+  const ws = await workspace(t)
+  await createPlan(ws, { title: 'MVP', sessionId: 's-dspec' })
+  const plan = await loadPlan(ws, '001')
+  const agent = { id: 's-dspec', session: { id: 's-dspec', header: { cwd: ws } } }
+  let prompts = 0
+  const ctx = fakeCtx(ws)
+  ctx.sessionController = { prompt: async () => { prompts += 1 } }
+  const service = new DplanService(ctx, { disableTimers: true })
+  await mkdir(path.join(ws, '.dspec', 'sessions'), { recursive: true })
+  await writeFile(path.join(ws, '.dspec', 'sessions', 's-dspec.json'), JSON.stringify({ spec: 'auth' }))
+  await service.startPlanning(agent, ws, plan, 'тема')
+  assert.equal(service.orchestrationPrompt(agent), '')
+  assert.equal(service.planningPrompt(agent), '')
+  assert.equal(prompts, 0)
 })

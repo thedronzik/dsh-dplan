@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>dplane — варианты баннера</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 40px 48px 48px; background: #eef2f8; color: #15233b; font-family: "Segoe UI", Arial, sans-serif; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .sub { color: #5a6b86; font-size: 15px; margin-bottom: 26px; }
+  .item { margin-bottom: 24px; }
+  .name { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+  .desc { font-size: 14px; color: #5a6b86; line-height: 1.42; margin-bottom: 10px; max-width: 1280px; }
+  .item img { display: block; width: 1280px; height: 320px; border-radius: 20px; box-shadow: 0 10px 30px rgba(10, 25, 55, .16); }
+</style>
+</head>
+<body>
+  <h1>dplane — баннер-растяжка</h1>
+  <div class="sub">Тот же каркас, что у dspec: та же растяжка 1280×320, сетка, свечение, иконка слева, название, слоган и чипсы. Правая часть — своя для dplane: этапы, очередь, маршрут или оркестр сессий.</div>
+  <div class="item">
+    <div class="name">A · Этапы</div>
+    <div class="desc">Дорожная карта из трёх этапов с прогрессом по фичам: пройденный — бирюзовый, активный — янтарный с «next», будущий — приглушённый. От активного этапа пунктир к своей сессии dspec. Ближе всего к цепочке SPEC → SLICES → ACCEPT из баннера dspec.</div>
+    <img src="banner-stages.svg" alt="">
+  </div>
+  <div class="item">
+    <div class="name">B · Очередь фич</div>
+    <div class="desc">Стек фич со статусами done / next / queued; активная строка через пунктир запускает отдельную сессию dspec. Сильнее всего про очередь и авторежим; правая часть выглядит как «пульт» управления.</div>
+    <img src="banner-queue.svg" alt="">
+  </div>
+  <div class="item">
+    <div class="name">C · Маршрут</div>
+    <div class="desc">Плавный маршрут по этапам-точкам к янтарному маячку play. Самая графичная и лёгкая правая часть, без панелей и списков; перекликается с маршрутом из ранних эскизов знака.</div>
+    <img src="banner-route.svg" alt="">
+  </div>
+  <div class="item">
+    <div class="name">D · Оркестр сессий</div>
+    <div class="desc">Один ROADMAP ветвится на три параллельные сессии dspec: выполненная, активная и в очереди. Самый прямой ответ на «оркестрирует»: видно, что фичи идут каждая в своём контексте.</div>
+    <img src="banner-orchestra.svg" alt="">
+  </div>
+</body>
+</html>

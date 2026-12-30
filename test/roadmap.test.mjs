@@ -10,11 +10,14 @@ import {
   listPlans,
   loadPlan,
   markClarificationsReviewed,
+  planReadiness,
   readSessionBinding,
   setApprovedRevision,
   syncViews,
+  updatePlanMeta,
   upsertFeature,
   upsertStage,
+  validatePlan,
 } from '../src/roadmap.js'
 
 async function workspace(t) {
@@ -107,4 +110,73 @@ test('редактор плана один, сессия привязывает�
   assert.equal(locked.ok, true)
   const denied = await acquireEditor(ws, 'docs/plan', await loadPlan(ws, '001'), 's2')
   assert.equal(denied.ok, false)
+})
+
+function fullFeature(overrides = {}) {
+  return {
+    title: 'Вход',
+    purpose: 'Пользователь входит в систему',
+    scope: ['форма входа'],
+    outOfScope: ['регистрация'],
+    doneWhen: ['успешный вход'],
+    ...overrides,
+  }
+}
+
+test('size плана валидируется, меняется через meta и создаётся по умолчанию auto', async (t) => {
+  const ws = await workspace(t)
+  const created = await createPlan(ws, { title: 'MVP', size: 'small' })
+  assert.equal(created.size, 'small')
+  const updated = await updatePlanMeta(ws, '001', { size: 'large' })
+  assert.equal(updated.size, 'large')
+  planReadiness(updated)
+  assert.throws(() => validatePlan({ ...updated, size: 'huge' }), /size/u)
+  await assert.rejects(() => updatePlanMeta(ws, '001', { size: 'huge' }), /size/u)
+  assert.equal((await loadPlan(ws, '001')).size, 'large')
+  const plain = await createPlan(ws, { title: 'Default' })
+  assert.equal(plain.size, 'auto')
+})
+
+test('валидатор предупреждает о превышении бюджета фич и о сквозной фиче без собственных AC', async (t) => {
+  const ws = await workspace(t)
+  await createPlan(ws, { title: 'MVP', size: 'small' })
+  let plan
+  for (let index = 1; index <= 5; index += 1) {
+    plan = await upsertFeature(ws, '001', fullFeature({ title: `Фича ${index}` }))
+  }
+  const bySize = planReadiness(plan).warnings.filter((item) => item.code === 'plan-budget-size')
+  assert.equal(bySize.length, 1)
+
+  const ws2 = await workspace(t)
+  await createPlan(ws2, { title: 'MVP' })
+  const first = (await upsertFeature(ws2, '001', fullFeature({ title: 'Отчёт' }))).features[0]
+  let secondPlan = await upsertFeature(ws2, '001', fullFeature({
+    title: 'Единые правила',
+    dependencies: [first.id],
+    doneWhen: ['единые правила CLI для всех фич соблюдены'],
+  }))
+  const second = secondPlan.features.find((item) => item.title === 'Единые правила')
+  let warnings = planReadiness(secondPlan).warnings.filter((item) => item.code === 'cross-cutting-feature')
+  assert.deepEqual(warnings.map((item) => item.featureId), [second.id])
+
+  secondPlan = await upsertFeature(ws2, '001', fullFeature({
+    title: 'Сводка',
+    dependencies: [first.id, second.id],
+    doneWhen: ['пользователь видит сводку своих заказов'],
+  }))
+  warnings = planReadiness(secondPlan).warnings.filter((item) => item.code === 'cross-cutting-feature')
+  // «Сводка» зависит от всех остальных, но имеет собственный пользовательский AC — предупреждения нет;
+  // «Единые правила» больше не зависит от всех фич, поэтому тоже не предупреждается.
+  assert.deepEqual(warnings.map((item) => item.featureId), [])
+})
+
+test('бюджеты размера plan.json и карточки дают предупреждения, а не блокировку', async (t) => {
+  const ws = await workspace(t)
+  await createPlan(ws, { title: 'MVP' })
+  const plan = await upsertFeature(ws, '001', fullFeature({ doneWhen: ['x'.repeat(5000)] }))
+  assert.equal(planReadiness(plan).warnings.some((item) => item.code === 'feature-budget'), true)
+  const big = await updatePlanMeta(ws, '001', { summary: 'y'.repeat(70000) })
+  const readiness = planReadiness(big)
+  assert.equal(readiness.warnings.some((item) => item.code === 'plan-budget'), true)
+  assert.equal(readiness.errors.some((item) => item.code === 'plan-budget'), false)
 })

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>dplane — эскизы знака</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 44px 48px 48px; background: #eef2f8; color: #15233b;
+         font-family: "Segoe UI", Arial, sans-serif; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .sub { color: #5a6b86; font-size: 15px; margin-bottom: 28px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .card { background: #fff; border-radius: 22px; padding: 24px; display: flex; gap: 24px;
+          box-shadow: 0 8px 28px rgba(20, 40, 80, .08); }
+  .big { flex: 0 0 auto; width: 208px; height: 208px; border-radius: 48px; overflow: hidden; }
+  .big img { display: block; width: 208px; height: 208px; }
+  .info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .name { font-size: 21px; font-weight: 700; margin-bottom: 6px; }
+  .desc { font-size: 14px; color: #5a6b86; line-height: 1.42; margin-bottom: 16px; }
+  .sizes { display: flex; align-items: flex-end; gap: 20px; }
+  .sizes figure { margin: 0; text-align: center; font-size: 11px; color: #7a8aa3; }
+  .sizes img { display: block; margin: 0 auto 5px; }
+  .pair { margin-top: auto; padding-top: 16px; display: flex; align-items: center; gap: 10px;
+          font-size: 12px; color: #7a8aa3; border-top: 1px solid #edf1f7; }
+  .pair img { display: block; border-radius: 12px; }
+  .pair .cap { margin-right: 4px; }
+</style>
+</head>
+<body>
+  <h1>dplane — эскизы знака</h1>
+  <div class="sub">Четыре направления для нового знака. Палитра и тайл — из семьи dspec; справа внизу — знак рядом с иконкой dspec.</div>
+  <div class="grid">
+    <div class="card">
+      <div class="big"><img src="v1-route.svg" alt=""></div>
+      <div class="info">
+        <div class="name">A · Маршрут с маячком</div>
+        <div class="desc">Линия-маршрут через пройденные этапы к активному узлу «next». Дорожная карта и очередь в одном знаке.</div>
+        <div class="sizes">
+          <figure><img src="v1-route.svg" width="64" height="64">64</figure>
+          <figure><img src="v1-route.svg" width="44" height="44">44</figure>
+          <figure><img src="v1-route.svg" width="28" height="28">28</figure>
+          <figure><img src="v1-route.svg" width="16" height="16">16</figure>
+        </div>
+        <div class="pair"><span class="cap">рядом с dspec</span>
+          <img src="v1-route.svg" width="56" height="56"><img src="../../../dspec/assets/icon.svg" width="56" height="56">
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="big"><img src="v2-paper-plane.svg" alt=""></div>
+      <div class="info">
+        <div class="name">B · Бумажный самолётик</div>
+        <div class="desc">plan + plane: фича «улетает» в свою сессию по пунктирному следу. Самый мнемоничный и дружелюбный вариант.</div>
+        <div class="sizes">
+          <figure><img src="v2-paper-plane.svg" width="64" height="64">64</figure>
+          <figure><img src="v2-paper-plane.svg" width="44" height="44">44</figure>
+          <figure><img src="v2-paper-plane.svg" width="28" height="28">28</figure>
+          <figure><img src="v2-paper-plane.svg" width="16" height="16">16</figure>
+        </div>
+        <div class="pair"><span class="cap">рядом с dspec</span>
+          <img src="v2-paper-plane.svg" width="56" height="56"><img src="../../../dspec/assets/icon.svg" width="56" height="56">
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="big"><img src="v3-flag-steps.svg" alt=""></div>
+      <div class="info">
+        <div class="name">C · Ступени и флажок</div>
+        <div class="desc">Этапы-ступени, ведущие к цели-флажку. Акцент на «куда идём», а не на «что следующее».</div>
+        <div class="sizes">
+          <figure><img src="v3-flag-steps.svg" width="64" height="64">64</figure>
+          <figure><img src="v3-flag-steps.svg" width="44" height="44">44</figure>
+          <figure><img src="v3-flag-steps.svg" width="28" height="28">28</figure>
+          <figure><img src="v3-flag-steps.svg" width="16" height="16">16</figure>
+        </div>
+        <div class="pair"><span class="cap">рядом с dspec</span>
+          <img src="v3-flag-steps.svg" width="56" height="56"><img src="../../../dspec/assets/icon.svg" width="56" height="56">
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="big"><img src="v4-queue.svg" alt=""></div>
+      <div class="info">
+        <div class="name">D · Очередь и запуск</div>
+        <div class="desc">Стек фич: ожидающие строки и активная, которая уже запускается. Акцент на авторежиме и сессиях.</div>
+        <div class="sizes">
+          <figure><img src="v4-queue.svg" width="64" height="64">64</figure>
+          <figure><img src="v4-queue.svg" width="44" height="44">44</figure>
+          <figure><img src="v4-queue.svg" width="28" height="28">28</figure>
+          <figure><img src="v4-queue.svg" width="16" height="16">16</figure>
+        </div>
+        <div class="pair"><span class="cap">рядом с dspec</span>
+          <img src="v4-queue.svg" width="56" height="56"><img src="../../../dspec/assets/icon.svg" width="56" height="56">
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

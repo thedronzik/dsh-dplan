@@ -1,6 +1,6 @@
 {
   "name": "dsh-dplan",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "description": "Functional roadmap planning and dspec orchestration for DeepSeek Harness",
   "type": "module",

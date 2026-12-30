@@ -4,7 +4,7 @@ function errorText(error) {
 
 export const DPLAN_SUBCOMMANDS = Object.freeze([
   'new', 'list', 'switch', 'detach', 'off', 'status', 'report',
-  'next', 'start', 'link', 'sync', 'auto', 'manual',
+  'next', 'start', 'continue', 'link', 'sync', 'auto', 'manual',
 ])
 
 function splitHead(text) {
@@ -32,7 +32,7 @@ export function registerCommands(ctx, service) {
   return ctx.commands.register({
     name: 'dplan',
     description: 'Функциональный план, статусы и автономный запуск фич через dspec',
-    input: { hint: '[тема] | new [тема] | list | switch <PPP|slug> | detach | off | status | report | next | start <id> | link <id> <dir> | sync [force] | auto [N|until <id>|only <id,…>] | manual' },
+    input: { hint: '[тема] | new [тема] | list | switch <PPP|slug> | detach | off | status | report | next | start <id> | continue <id> | link <id> <dir> | sync [force] | auto [N|until <id>|only <id,…>] | manual' },
     async handler(invocation) {
       const agent = invocation.agent
       const workspace = service.workspaceOf(agent)
@@ -107,6 +107,13 @@ export function registerCommands(ctx, service) {
           const result = command === 'next'
             ? await service.startNext(workspace, plan.id)
             : (rest ? await service.startFeature(workspace, plan.id, rest) : { ok: false, text: 'Укажите ID фичи: /dplan start <PPP-NNN-slug>' })
+          return { kind: result.ok ? 'success' : 'error', text: result.text }
+        }
+        if (command === 'continue') {
+          const plan = await service.resolvePlanForSession(workspace, sessionId)
+          if (!plan) return { kind: 'error', text: 'Сессия не привязана к плану.' }
+          if (!rest) return { kind: 'error', text: 'Укажите ID фичи: /dplan continue <PPP-NNN-slug>' }
+          const result = await service.continueFeature(workspace, plan.id, rest)
           return { kind: result.ok ? 'success' : 'error', text: result.text }
         }
         if (command === 'link') {

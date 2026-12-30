@@ -19,6 +19,8 @@ window.__ModuleLoader__.load({
       .dsh-dplan-auto{animation:dsh-dplan-pulse 1.4s ease-in-out infinite}
       @keyframes dsh-dplan-pulse{0%,100%{opacity:1}50%{opacity:.4}}
       @media (prefers-reduced-motion: reduce){.dsh-dplan-auto{animation:none}}
+      .dsh-dplan-human{margin-top:8px;padding:8px;border-radius:6px;background:var(--dsw-alias-state-warn-secondary,var(--dsw-alias-bg-layer-1));font-size:12px}
+      .dsh-dplan-human-item{margin-top:4px}
     `
 
     function Ring({ done, total }) {
@@ -138,6 +140,7 @@ window.__ModuleLoader__.load({
       }
 
       const waitingCount = waiting + errorCount
+      const requiresHuman = Array.isArray(snap.requiresHuman) ? snap.requiresHuman : []
       const popover = open && typeof document !== 'undefined' ? createPortal(h('div', {
         ref: popoverRef,
         className: 'dsh-dplan-pop',
@@ -159,6 +162,18 @@ window.__ModuleLoader__.load({
           `${progressLabel} · ${modeLabel}${snap.approved === false ? ' · план не одобрен' : ''}`),
         h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
           `Очередь: ${snap.queue ?? 0}${waiting > 0 ? ` · ждут человека: ${waiting}` : ''}${errorCount > 0 ? ` · ошибок: ${errorCount}` : ''}`),
+        snap.gates
+          ? h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
+            `Гейты: авто build ${snap.gates.auto?.build ?? 0}/accept ${snap.gates.auto?.accept ?? 0} · ручные Γ1 ${snap.gates.manual?.g1 ?? 0}/Γ2 ${snap.gates.manual?.g2 ?? 0}`)
+          : null,
+        requiresHuman.length > 0
+          ? h('div', { className: 'dsh-dplan-human', role: 'status' },
+            h('div', { style: { fontWeight: 600 } }, `Требует человека: ${requiresHuman.length}`),
+            ...requiresHuman.map((item) => h('div', { key: item.featureId, className: 'dsh-dplan-human-item' },
+              h('div', null, `${item.featureId}${item.parkCode ? ` · ${item.parkCode}` : ''}`),
+              h('div', { className: 'dsh-dplan-muted' }, item.reason || 'нужно решение'),
+              h('div', null, `Действие: ${item.action}`))))
+          : null,
         h('div', { className: 'dsh-dplan-actions' },
           h('button', { type: 'button', className: 'dsh-dplan-btn', onClick: () => run('/dplan status') }, 'Статус'),
           auto

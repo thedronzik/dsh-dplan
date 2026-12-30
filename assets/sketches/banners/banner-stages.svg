@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="dplane — этапы дорожной карты и запуск следующей фичи в сессию dspec">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="0.55" stop-color="#0d1830"/>
+      <stop offset="1" stop-color="#122140"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#2fc9b4"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#5b8cff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#5b8cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aglow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb454" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#ffb454" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbfdff"/>
+      <stop offset="1" stop-color="#e9effb"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity="0.035"/>
+    </pattern>
+    <linearGradient id="ibg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="1" stop-color="#13233f"/>
+    </linearGradient>
+    <linearGradient id="icleft" gradientUnits="userSpaceOnUse" x1="6.3" y1="20" x2="17.2" y2="1">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#2fc9b4"/>
+    </linearGradient>
+    <linearGradient id="iplay" gradientUnits="userSpaceOnUse" x1="286" y1="460" x2="426" y2="320">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+
+  </defs>
+
+  <rect width="1280" height="320" rx="20" fill="url(#bg)"/>
+  <rect width="1280" height="320" rx="20" fill="url(#grid)"/>
+  <ellipse cx="1180" cy="-40" rx="360" ry="300" fill="url(#glow)"/>
+
+  <!-- icon -->
+  <g transform="translate(72 88) scale(0.29)">
+    <rect width="512" height="512" rx="112" fill="url(#ibg)"/>
+    <rect x="1.5" y="1.5" width="509" height="509" rx="110.5" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
+    <path d="M134 62 H338 L396 120 V432 A18 18 0 0 1 378 450 H134 A18 18 0 0 1 116 432 V80 A18 18 0 0 1 134 62 Z" fill="url(#paper)"/>
+    <path d="M338 62 V100 A20 20 0 0 0 358 120 H396 Z" fill="#d3ddf2"/>
+    <g transform="translate(73.9 85.21) scale(13.79)" fill="url(#icleft)">
+      <path d="M13 11V7.5l2.2-2.21c.8-.79.95-2.05.39-3.03A2.47 2.47 0 0 0 13.45 1c-.21 0-.45.03-.64.09C11.73 1.38 11 2.38 11 3.5v3.24L7.86 9.91a5.95 5.95 0 0 0-1.25 6.43c.77 1.9 2.45 3.21 4.39 3.55v.61c0 .26-.23.5-.5.5H9v2h1.5c1.35 0 2.5-1.11 2.5-2.5V20c2.03 0 4.16-1.92 4.16-4.75c0-2.3-1.92-4.25-4.16-4.25m0-7.5c0-.23.11-.41.32-.47c.22-.06.45.03.56.23a.5.5 0 0 1-.08.61l-.8.86zm-2 8c-.97.64-1.7 1.74-1.96 2.76l1.96.52v3.05a3.86 3.86 0 0 1-2.57-2.26c-.59-1.46-.27-3.12.83-4.24L11 9.5zm2 6.5v-5.06c1.17 0 2.18 1.1 2.18 2.31C15.18 17 13.91 18 13 18"/>
+    </g>
+    <circle cx="356" cy="390" r="70" fill="url(#iplay)" stroke="#0a1020" stroke-width="10.5"/>
+    <g transform="translate(357.4 390)">
+      <path d="M-22.4 -32.2 L40.6 0 L-22.4 32.2 Z" fill="#ffffff" stroke="#ffffff" stroke-width="8.4" stroke-linejoin="round"/>
+    </g>
+  </g>
+
+  <!-- wordmark -->
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif">
+    <text x="248" y="158" font-size="74" font-weight="700" fill="#f4f8ff" letter-spacing="-1.5">dplane</text>
+    <text x="250" y="196" font-size="20" fill="#9fb4d8">Roadmap &amp; orchestration for DeepSeek Harness</text>
+    <text x="250" y="228" font-size="18" fill="#6f86ad">plan <tspan fill="#5b8cff">→</tspan> features <tspan fill="#ffb454">→</tspan> sessions</text>
+  </g>
+
+  <!-- chips -->
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif" font-size="12.5">
+    <rect x="248" y="256" width="92" height="26" rx="13" fill="#12294a" stroke="#2a4468"/>
+    <text x="294" y="273" fill="#a9c1e6" text-anchor="middle">DSH 0.4.x</text>
+    <rect x="348" y="256" width="186" height="26" rx="13" fill="#0f1d33" stroke="#22345a"/>
+    <text x="441" y="273" fill="#8299bd" text-anchor="middle">/dplan new · next · auto</text>
+  </g>
+
+  <!-- workflow: stages of the roadmap with the next feature highlighted -->
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif">
+    <g>
+      <rect x="724" y="140" width="132" height="48" rx="24" fill="#0f2f2a" stroke="#2f7d6b" stroke-width="1.5"/>
+      <text x="790" y="170" font-size="15" fill="#9ff0d6" text-anchor="middle">STAGE I</text>
+    </g>
+    <path d="M860 164 h26 m-8 -6 l8 6 l-8 6" fill="none" stroke="#3f5d8c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <g>
+      <rect x="890" y="140" width="132" height="48" rx="24" fill="#1c2438" stroke="#ffb454" stroke-width="1.5"/>
+      <path d="M902 157 L914 164 L902 171 Z" fill="#ffb454" stroke="#ffb454" stroke-width="2" stroke-linejoin="round"/>
+      <text x="970" y="170" font-size="15" fill="#ffe0b3" text-anchor="middle">STAGE II</text>
+    </g>
+    <path d="M1026 164 h26 m-8 -6 l8 6 l-8 6" fill="none" stroke="#3f5d8c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <g>
+      <rect x="1056" y="140" width="132" height="48" rx="24" fill="#101b31" stroke="#2a3f66" stroke-width="1.5"/>
+      <text x="1122" y="170" font-size="15" fill="#8fa3c4" text-anchor="middle">STAGE III</text>
+    </g>
+
+    <!-- step markers -->
+    <g font-size="11.5">
+      <rect x="852" y="104" width="44" height="22" rx="11" fill="#2a2113" stroke="#a86f2a"/>
+      <text x="874" y="119" fill="#ffca7a" text-anchor="middle">next</text>
+      <rect x="1018" y="104" width="44" height="22" rx="11" fill="#0e1a30" stroke="#22345a"/>
+      <text x="1040" y="119" fill="#7f92b8" text-anchor="middle">auto</text>
+    </g>
+
+    <!-- feature progress inside every stage -->
+    <g>
+      <rect x="737" y="200" width="30" height="8" rx="4" fill="#2fc9b4"/>
+      <rect x="775" y="200" width="30" height="8" rx="4" fill="#2fc9b4"/>
+      <rect x="813" y="200" width="30" height="8" rx="4" fill="#2fc9b4"/>
+      <rect x="903" y="200" width="30" height="8" rx="4" fill="#2fc9b4"/>
+      <rect x="941" y="200" width="30" height="8" rx="4" fill="#ffb454"/>
+      <rect x="979" y="200" width="30" height="8" rx="4" fill="#263f66"/>
+      <rect x="1088" y="200" width="30" height="8" rx="4" fill="#263f66"/>
+      <rect x="1126" y="200" width="30" height="8" rx="4" fill="#263f66"/>
+    </g>
+    <g font-size="11.5" fill="#6f86ad" text-anchor="middle">
+      <text x="790" y="228">3 / 3 · done</text>
+      <text x="956" y="228" fill="#ffca7a">1 / 3 · next</text>
+      <text x="1122" y="228">0 / 2 · queued</text>
+    </g>
+
+    <!-- active feature is launched in its own dspec session -->
+    <path d="M1016 190 V248" fill="none" stroke="#a86f2a" stroke-width="1.5" stroke-dasharray="3 4"/>
+    <g>
+      <rect x="918" y="250" width="184" height="36" rx="18" fill="#1c2438" stroke="#a86f2a" stroke-width="1.5"/>
+      <path d="M944 261 L955 268 L944 275 Z" fill="#ffb454" stroke="#ffb454" stroke-width="2" stroke-linejoin="round"/>
+      <text x="1020" y="273" font-size="13.5" fill="#ffd9a0" text-anchor="middle">SESSION · dspec</text>
+    </g>
+  </g>
+</svg>

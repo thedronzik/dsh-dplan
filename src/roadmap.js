@@ -18,6 +18,9 @@ import {
 } from './util.js'
 
 export const PLAN_SCHEMA = 2
+export const PLAN_SIZES = Object.freeze(['auto', 'small', 'medium', 'large'])
+const PLAN_BUDGET_BYTES = 64 * 1024
+const FEATURE_BUDGET_BYTES = 4 * 1024
 export const DEFAULT_PLAN_DIR = 'docs/plan'
 const COMPATIBLE_SCHEMAS = new Set([1, 2])
 const DECISION_SOURCES = new Set(['user', 'plan', 'project'])
@@ -80,6 +83,9 @@ export function validatePlan(plan) {
   ensureString(plan.slug, 'plan.json.slug')
   ensureString(plan.title, 'plan.json.title')
   if (!Number.isInteger(plan.revision) || plan.revision < 0) throw new Error('plan.json.revision: ожидается целое >= 0')
+  if (plan.size !== undefined && !PLAN_SIZES.includes(plan.size)) {
+    throw new Error(`plan.json.size: ожидается одно из ${PLAN_SIZES.join(', ')}`)
+  }
   if (plan.approvedRevision !== null && (!Number.isInteger(plan.approvedRevision) || plan.approvedRevision < 0)) {
     throw new Error('plan.json.approvedRevision: ожидается null или целое >= 0')
   }
@@ -180,6 +186,7 @@ export function normalizePlan(plan) {
   if (!plan || typeof plan !== 'object') return plan
   if (plan.schemaVersion === 1) plan.schemaVersion = PLAN_SCHEMA
   if (plan.decisions === undefined) plan.decisions = []
+  if (plan.size === undefined) plan.size = 'auto'
   for (const feature of plan.features ?? []) {
     if (feature.openQuestions === undefined) feature.openQuestions = []
   }
@@ -211,6 +218,58 @@ export function planReadiness(plan) {
     }
     if (!feature.clarificationsReviewedAt) {
       errors.push({ code: 'clarification-not-reviewed', featureId: feature.id, message: 'уточнения по фиче ещё не проверены' })
+    }
+  }
+  const size = plan.size ?? 'auto'
+  const limit = size === 'small' ? 4 : size === 'medium' ? 6 : null
+  if (limit !== null && plan.features.length > limit) {
+    warnings.push({
+      code: 'plan-budget-size',
+      message: `объём плана (${plan.features.length} фич) превышает бюджет ${size} (${limit}); объедините фичи или выберите больший size`,
+    })
+  }
+  const otherFeatures = plan.features
+  for (const feature of plan.features) {
+    const others = otherFeatures.filter((item) => item.id !== feature.id)
+    const dependsOnAll = others.length > 0 && others.every((item) => feature.dependencies.includes(item.id))
+    if (!dependsOnAll) continue
+    const mentionsOther = (text) => others.some((item) => text.includes(item.id)
+      || (item.title && item.title.trim().length >= 3 && text.toLowerCase().includes(item.title.trim().toLowerCase())))
+    const integrationOnly = /(целостн|едины[ех]|общ[иех]\s+(?:правил|формат|код)|сквозн|все[х]?\s+фич)/iu
+    const own = feature.doneWhen.filter((item) => item.trim() !== '' && !mentionsOther(item) && !integrationOnly.test(item))
+    if (own.length === 0) {
+      warnings.push({
+        code: 'cross-cutting-feature',
+        featureId: feature.id,
+        message: `фича ${feature.id} зависит от всех остальных и не имеет собственных пользовательских AC — включите сквозные требования в doneWhen функциональных фич`,
+      })
+    }
+  }
+  const serializedPlanBytes = Buffer.byteLength(JSON.stringify({ ...plan, _dir: undefined }), 'utf8')
+  if (serializedPlanBytes > PLAN_BUDGET_BYTES) {
+    warnings.push({
+      code: 'plan-budget',
+      message: `plan.json занимает ${serializedPlanBytes} байт (бюджет ${PLAN_BUDGET_BYTES}); сократите формулировки`,
+    })
+  }
+  for (const feature of plan.features) {
+    const relatedDecisions = (plan.decisions ?? []).filter((decision) => (decision.featureIds ?? []).length === 0 || decision.featureIds.includes(feature.id))
+    const cardBytes = Buffer.byteLength(JSON.stringify({
+      id: feature.id,
+      title: feature.title,
+      purpose: feature.purpose,
+      scope: feature.scope,
+      outOfScope: feature.outOfScope,
+      doneWhen: feature.doneWhen,
+      openQuestions: feature.openQuestions ?? [],
+      decisions: relatedDecisions,
+    }), 'utf8')
+    if (cardBytes > FEATURE_BUDGET_BYTES) {
+      warnings.push({
+        code: 'feature-budget',
+        featureId: feature.id,
+        message: `карточка фичи ${feature.id} занимает ${cardBytes} байт (бюджет ${FEATURE_BUDGET_BYTES}); сократите формулировки`,
+      })
     }
   }
   if (plan.features.length === 0) errors.push({ code: 'no-features', message: 'в плане пока нет фич' })
@@ -319,6 +378,7 @@ export async function createPlan(workspace, options = {}) {
         slug,
         title: ensureString(options.title || 'Новый план', 'title'),
         summary: typeof options.summary === 'string' ? options.summary.trim() : '',
+        size: PLAN_SIZES.includes(options.size) ? options.size : 'auto',
         revision: 0,
         approvedRevision: null,
         nextFeatureNumber: 1,
@@ -402,6 +462,7 @@ export async function updatePlanMeta(workspace, ref, patch, options = {}) {
   return mutatePlan(workspace, ref, (plan) => {
     if (typeof patch.title === 'string') plan.title = ensureString(patch.title, 'title')
     if (typeof patch.summary === 'string') plan.summary = patch.summary.trim()
+    if (patch.size !== undefined) plan.size = patch.size
     return plan
   }, options)
 }
@@ -660,7 +721,7 @@ export async function markEditorInactiveForSession(workspace, planDir, sessionId
 export async function readAutoState(workspace, planDir, plan) {
   const file = path.join(planDirOf(workspace, planDir, plan), '.dplan', 'auto.json')
   const state = await readJsonStrict(file, null)
-  return {
+  const base = {
     schemaVersion: 2,
     mode: 'manual',
     controllerSessionId: null,
@@ -669,8 +730,17 @@ export async function readAutoState(workspace, planDir, plan) {
     pendingAction: null,
     queue: [],
     runs: {},
-    ...(state ?? {}),
+    gates: {
+      auto: { build: 0, accept: 0 },
+      manual: { g1: 0, g2: 0 },
+    },
   }
+  const result = { ...base, ...(state ?? {}) }
+  result.gates = {
+    auto: { ...base.gates.auto, ...(state?.gates?.auto ?? {}) },
+    manual: { ...base.gates.manual, ...(state?.gates?.manual ?? {}) },
+  }
+  return result
 }
 
 export async function writeAutoState(workspace, planDir, plan, state) {

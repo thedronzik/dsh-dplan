@@ -77,6 +77,7 @@ export function registerTools(ctx, service) {
       title: { type: 'string' },
       slug: { type: 'string' },
       summary: { type: 'string' },
+      size: { type: 'string', enum: ['auto', 'small', 'medium', 'large'], description: 'Бюджет объёма плана: small 2–4 фичи, medium 4–6, large без искусственного ограничения.' },
       description: { type: 'string' },
       stageId: { type: 'string' },
       purpose: { type: 'string' },
@@ -112,7 +113,7 @@ export function registerTools(ctx, service) {
 
   register(textTool({
     name: DPLAN_TOOL_NAMES.start,
-    description: 'Запустить явно указанную фичу плана в новой независимой сессии dspec. Вызывать только по явной просьбе пользователя.',
+    description: 'Запустить новую явно указанную фичу плана в новой независимой сессии dspec. Уже связанная фича продолжается отдельной командой /dplan continue в новом чистом чате. Вызывать только по явной просьбе пользователя.',
     properties: {
       featureId: { type: 'string', description: 'ID фичи PPP-NNN-slug.' },
     },

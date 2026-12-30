@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="dplane — шестерёнка с вырывающейся стрелкой">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="1" stop-color="#13233f"/>
+    </linearGradient>
+    <linearGradient id="gear" gradientUnits="userSpaceOnUse" x1="330" y1="456" x2="462" y2="330">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#2fc9b4"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="1.5" y="1.5" width="509" height="509" rx="110.5" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
+
+  <g transform="translate(-138 -136)">
+    <circle cx="394" cy="392" r="58" fill="url(#gear)"/>
+    <g fill="url(#gear)">
+      <rect x="-13" y="-84" width="26" height="34" rx="7" transform="translate(394 392) rotate(87)"/>
+      <rect x="-13" y="-84" width="26" height="34" rx="7" transform="translate(394 392) rotate(132)"/>
+      <rect x="-13" y="-84" width="26" height="34" rx="7" transform="translate(394 392) rotate(177)"/>
+      <rect x="-13" y="-84" width="26" height="34" rx="7" transform="translate(394 392) rotate(222)"/>
+      <rect x="-13" y="-84" width="26" height="34" rx="7" transform="translate(394 392) rotate(267)"/>
+      <rect x="-13" y="-84" width="26" height="34" rx="7" transform="translate(394 392) rotate(312)"/>
+      <rect x="-13" y="-84" width="26" height="34" rx="7" transform="translate(394 392) rotate(357)"/>
+    </g>
+    <path d="M423.4 359.4 L442 339" fill="none" stroke="#0c172c" stroke-width="46" stroke-linecap="round"/>
+    <path d="M375 413 L449 331" fill="none" stroke="url(#amber)" stroke-width="20" stroke-linecap="round"/>
+    <path d="M445 368 L449 331 L413 339" fill="none" stroke="url(#amber)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

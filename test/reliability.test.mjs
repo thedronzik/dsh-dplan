@@ -15,8 +15,10 @@ import {
   setOpenQuestions,
   updatePlanMeta,
   upsertFeature,
+  writeAutoState,
 } from '../src/roadmap.js'
 import { DplanService } from '../src/service.js'
+import { compatibleProtocolService } from './protocol-fixture.mjs'
 
 const temp = async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'dplan-reliability-'))
@@ -48,17 +50,26 @@ async function approvedPlan(ws, { linked = true } = {}) {
 }
 
 function gateSpec(overrides = {}) {
-  return {
+  const stage = overrides.stage ?? 'ready'
+  const base = {
     dir: 'auth',
-    stage: 'ready',
+    stage,
     contractVersion: 1,
-    capabilities: ['structured-blockers', 'structured-questions', 'report-freshness'],
+    capabilities: ['structured-blockers', 'structured-questions', 'report-freshness', 'structured-gates'],
     blockers: [],
     warnings: [],
     openQuestions: [],
-    gates: { g1: { approved: false }, g2: { open: false, reportFresh: false } },
-    ...overrides,
+    gates: {
+      g1: { ready: stage === 'ready', blockers: [] },
+      g2: { ready: stage === 'review', reportFresh: stage === 'review', allPass: stage === 'review', blockers: [] },
+    },
   }
+  const merged = { ...base, ...overrides }
+  merged.gates = {
+    g1: { ...base.gates.g1, ...(overrides.gates?.g1 ?? {}) },
+    g2: { ...base.gates.g2, ...(overrides.gates?.g2 ?? {}) },
+  }
+  return merged
 }
 
 function deferred() {
@@ -77,6 +88,7 @@ async function autoFixture(t, { stage = 'ready', pendingInput = [], specOverride
   let commandGate = null
   let commandsFail = false
   let commandEntered = null
+  const protocol = compatibleProtocolService()
   const entered = () => {
     let resolve
     commandEntered = new Promise((done) => { resolve = done })
@@ -101,6 +113,7 @@ async function autoFixture(t, { stage = 'ready', pendingInput = [], specOverride
     get(name) {
       if (name === 'dspecStatus') return provider
       if (name === 'dplanAdvisor') return advisor
+      if (name === 'dspecProtocol') return protocol
       return undefined
     },
     workingDirectory: { defaultDirectory: ws },
@@ -149,6 +162,7 @@ test('полный и короткий ID одновременно создаю�
   const agents = new Map()
   const created = []
   const lines = []
+  const protocol = compatibleProtocolService()
   const ctx = {
     workspaceRegistry: { list: () => [] },
     agents: { get: (id) => agents.get(id), withoutInitiator: (fn) => fn() },
@@ -173,7 +187,11 @@ test('полный и короткий ID одновременно создаю�
         return { kind: 'success' }
       },
     },
-    get(name) { return name === 'workspaceRegistry' ? this.workspaceRegistry : undefined },
+    get(name) {
+      if (name === 'workspaceRegistry') return this.workspaceRegistry
+      if (name === 'dspecProtocol') return protocol
+      return undefined
+    },
     workingDirectory: { defaultDirectory: ws },
     logger: { warn() {} },
   }
@@ -237,13 +255,48 @@ test('вопрос паркует фичу, а после его снятия т
 })
 
 test('Г2 не принимает устаревший отчёт и принимает только чистый структурный статус', async (t) => {
-  const fixture = await autoFixture(t, { stage: 'review', specOverrides: { gates: { g2: { open: true, reportFresh: false } } } })
+  const fixture = await autoFixture(t, { stage: 'review', specOverrides: { gates: { g2: { reportFresh: false } } } })
   await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
   await fixture.service.tickAuto(fixture.ws, '001')
   assert.deepEqual(fixture.executed, [])
-  fixture.setSpec({ gates: { g2: { open: true, reportFresh: true } } })
+  let state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.runs['001-001-vhod'].parkCode, 'gate-g2')
+  fixture.setSpec({ gates: { g2: { reportFresh: true } } })
   await fixture.service.tickAuto(fixture.ws, '001')
   assert.deepEqual(fixture.executed, ['/dspec accept'])
+})
+
+test('реальный вопрос и FAIL паркуют авто-гейт без разрешающей команды', async (t) => {
+  const withQuestion = await autoFixture(t, {
+    specOverrides: { openQuestions: [{ id: 'q1', question: 'Нужна ли регистрация?', blocking: true }] },
+  })
+  await withQuestion.service.auto(withQuestion.ws, '001', 'orch', { kind: 'standby' })
+  await withQuestion.service.tickAuto(withQuestion.ws, '001')
+  assert.deepEqual(withQuestion.executed, [])
+  const parkedG1 = await readAutoState(withQuestion.ws, 'docs/plan', await loadPlan(withQuestion.ws, '001'))
+  assert.equal(parkedG1.runs['001-001-vhod'].parkCode, 'gate-g1')
+  assert.equal(parkedG1.mode, 'auto')
+
+  const failedReview = await autoFixture(t, { stage: 'review', specOverrides: { gates: { g2: { allPass: false } } } })
+  await failedReview.service.auto(failedReview.ws, '001', 'orch', { kind: 'standby' })
+  await failedReview.service.tickAuto(failedReview.ws, '001')
+  assert.deepEqual(failedReview.executed, [])
+  const parkedG2 = await readAutoState(failedReview.ws, 'docs/plan', await loadPlan(failedReview.ws, '001'))
+  assert.equal(parkedG2.runs['001-001-vhod'].parkCode, 'gate-g2')
+  assert.match(parkedG2.runs['001-001-vhod'].parkedReason, /PASS|FAIL/u)
+  assert.equal(failedReview.executed.some((line) => line.includes('force')), false)
+})
+
+test('старый dspec без structured-gates паркует фичу, но не выключает auto', async (t) => {
+  const fixture = await autoFixture(t, {
+    specOverrides: { capabilities: ['structured-blockers', 'structured-questions', 'report-freshness'] },
+  })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, [])
+  const state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.mode, 'auto')
+  assert.equal(state.runs['001-001-vhod'].parkCode, 'gate-capability')
 })
 
 test('detach удаляет привязку, снимает промпт и не подставляет единственный план', async (t) => {
@@ -368,4 +421,102 @@ test('ошибка команды не повторяется автоматич
   assert.equal(fixture.executed.length, 2)
   const recovered = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
   assert.equal(recovered.runs['001-001-vhod'].state, 'implementing')
+})
+
+test('ожидание человека по одной фиче не выключает auto, независимая фича идёт, re-arm не нужен', async (t) => {
+  const ws = await temp(t)
+  await createPlan(ws, { title: 'MVP' })
+  const { feature: first } = await addFeature(ws)
+  const { plan: withSecond, feature: second } = await addFeature(ws, {
+    title: 'Профиль',
+    purpose: 'Пользователь видит профиль',
+    scope: ['страница профиля'],
+    outOfScope: ['редактирование'],
+    doneWhen: ['профиль открывается'],
+  })
+  assert.equal(withSecond.features.length, 2)
+  for (const [feature, dir, sessionId] of [[first, 'auth', 's-auth'], [second, 'profile', 's-profile']]) {
+    await mkdir(path.join(ws, 'context', 'spec', dir), { recursive: true })
+    await writeFile(path.join(ws, 'context', 'spec', dir, 'request.md'), `<!-- dplan:feature=${feature.id} -->`)
+    await linkFeatureSpec(ws, '001', feature.id, { dir: `context/spec/${dir}`, sessionId }, { bump: false })
+  }
+  await markClarificationsReviewed(ws, '001')
+  await setApprovedRevision(ws, '001', (await loadPlan(ws, '001')).revision)
+
+  const stages = { auth: 'ready', profile: 'ready' }
+  const sessions = {
+    's-auth': { active: true, running: false, pendingInput: ['question'] },
+    's-profile': { active: true, running: false, pendingInput: [] },
+  }
+  const agents = new Map([
+    ['s-auth', { id: 's-auth', status: 'idle', session: { id: 's-auth', header: { cwd: ws } } }],
+    ['s-profile', { id: 's-profile', status: 'idle', session: { id: 's-profile', header: { cwd: ws } } }],
+  ])
+  const executed = []
+  const protocol = compatibleProtocolService()
+  const gates = (stage) => ({
+    g1: { ready: stage === 'ready', blockers: [] },
+    g2: { ready: stage === 'review', reportFresh: stage === 'review', allPass: stage === 'review', blockers: [] },
+  })
+  const spec = (dir, stage) => ({
+    dir, stage, contractVersion: 1,
+    capabilities: ['structured-blockers', 'structured-questions', 'report-freshness', 'structured-gates'],
+    blockers: [], warnings: [], openQuestions: [], gates: gates(stage),
+  })
+  const provider = { list: async () => ({ specs: [spec('auth', stages.auth), spec('profile', stages.profile)] }) }
+  const ctx = {
+    agents: { get: (id) => agents.get(id) },
+    sessionController: { state: async ({ sessionId }) => sessions[sessionId] },
+    commands: {
+      execute: async (agent, line) => {
+        executed.push({ sessionId: agent.id, line })
+        const dir = agent.id === 's-auth' ? 'auth' : 'profile'
+        if (line === '/dspec build') stages[dir] = 'review'
+        if (line === '/dspec accept') stages[dir] = 'done'
+        return { kind: 'success', text: 'ok' }
+      },
+    },
+    get(name) {
+      if (name === 'dspecStatus') return provider
+      if (name === 'dspecProtocol') return protocol
+      return undefined
+    },
+    workingDirectory: { defaultDirectory: ws },
+    logger: { warn() {} },
+  }
+  const service = new DplanService(ctx, { disableTimers: true })
+  await service.auto(ws, '001', 'orch', { kind: 'standby' })
+  const initial = await readAutoState(ws, 'docs/plan', await loadPlan(ws, '001'))
+  const generation = initial.generation
+
+  await service.tickAuto(ws, '001')
+  let state = await readAutoState(ws, 'docs/plan', await loadPlan(ws, '001'))
+  assert.equal(state.mode, 'auto')
+  assert.equal(state.runs[first.id].parkCode, 'pending-input')
+  assert.equal(state.generation, generation)
+  assert.equal(executed.some((item) => item.sessionId === 's-profile' && item.line === '/dspec build'), true)
+  // Очередь конечна: autoReturn можно включить, но он не должен срабатывать раньше всех done.
+  await writeAutoState(ws, 'docs/plan', await loadPlan(ws, '001'), { ...state, autoReturn: true })
+
+  await service.tickAuto(ws, '001')
+  assert.equal(executed.some((item) => item.sessionId === 's-profile' && item.line === '/dspec accept'), true)
+  state = await readAutoState(ws, 'docs/plan', await loadPlan(ws, '001'))
+  assert.equal(state.mode, 'auto')
+
+  sessions['s-auth'].pendingInput = []
+  await service.tickAuto(ws, '001')
+  await service.tickAuto(ws, '001')
+  await service.tickAuto(ws, '001')
+  const finalPlan = await loadPlan(ws, '001')
+  state = await readAutoState(ws, 'docs/plan', finalPlan)
+  assert.equal(executed.filter((item) => item.sessionId === 's-auth').map((item) => item.line).join('|'), '/dspec build|/dspec accept')
+  assert.equal(state.mode, 'manual')
+  assert.equal(state.generation, generation + 1)
+  assert.equal(state.runs[first.id].state, 'done')
+  assert.equal(state.runs[second.id].state, 'done')
+  assert.equal(state.gates.auto.build, 2)
+  assert.equal(state.gates.auto.accept, 2)
+  const decisions = await readDecisions(ws, 'docs/plan', finalPlan)
+  assert.equal(decisions.some((entry) => entry.event === 'park' && entry.featureId === first.id), true)
+  assert.equal(decisions.some((entry) => entry.event === 'build' && entry.featureId === second.id), true)
 })

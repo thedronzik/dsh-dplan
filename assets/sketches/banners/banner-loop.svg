@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="dplane — оркестр сессий dspec с обратной связью статусов">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="0.55" stop-color="#0d1830"/>
+      <stop offset="1" stop-color="#122140"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#2fc9b4"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#5b8cff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#5b8cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aglow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb454" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#ffb454" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbfdff"/>
+      <stop offset="1" stop-color="#e9effb"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity="0.035"/>
+    </pattern>
+    <linearGradient id="ibg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1020"/>
+      <stop offset="1" stop-color="#13233f"/>
+    </linearGradient>
+    <linearGradient id="icleft" gradientUnits="userSpaceOnUse" x1="6.3" y1="20" x2="17.2" y2="1">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#2fc9b4"/>
+    </linearGradient>
+    <linearGradient id="iplay" gradientUnits="userSpaceOnUse" x1="286" y1="460" x2="426" y2="320">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+
+  </defs>
+
+  <rect width="1280" height="320" rx="20" fill="url(#bg)"/>
+  <rect width="1280" height="320" rx="20" fill="url(#grid)"/>
+  <ellipse cx="1180" cy="-40" rx="360" ry="300" fill="url(#glow)"/>
+
+  <!-- icon -->
+  <g transform="translate(72 88) scale(0.29)">
+    <rect width="512" height="512" rx="112" fill="url(#ibg)"/>
+    <rect x="1.5" y="1.5" width="509" height="509" rx="110.5" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
+    <path d="M134 62 H338 L396 120 V432 A18 18 0 0 1 378 450 H134 A18 18 0 0 1 116 432 V80 A18 18 0 0 1 134 62 Z" fill="url(#paper)"/>
+    <path d="M338 62 V100 A20 20 0 0 0 358 120 H396 Z" fill="#d3ddf2"/>
+    <g transform="translate(73.9 85.21) scale(13.79)" fill="url(#icleft)">
+      <path d="M13 11V7.5l2.2-2.21c.8-.79.95-2.05.39-3.03A2.47 2.47 0 0 0 13.45 1c-.21 0-.45.03-.64.09C11.73 1.38 11 2.38 11 3.5v3.24L7.86 9.91a5.95 5.95 0 0 0-1.25 6.43c.77 1.9 2.45 3.21 4.39 3.55v.61c0 .26-.23.5-.5.5H9v2h1.5c1.35 0 2.5-1.11 2.5-2.5V20c2.03 0 4.16-1.92 4.16-4.75c0-2.3-1.92-4.25-4.16-4.25m0-7.5c0-.23.11-.41.32-.47c.22-.06.45.03.56.23a.5.5 0 0 1-.08.61l-.8.86zm-2 8c-.97.64-1.7 1.74-1.96 2.76l1.96.52v3.05a3.86 3.86 0 0 1-2.57-2.26c-.59-1.46-.27-3.12.83-4.24L11 9.5zm2 6.5v-5.06c1.17 0 2.18 1.1 2.18 2.31C15.18 17 13.91 18 13 18"/>
+    </g>
+    <circle cx="356" cy="390" r="70" fill="url(#iplay)" stroke="#0a1020" stroke-width="10.5"/>
+    <g transform="translate(357.4 390)">
+      <path d="M-22.4 -32.2 L40.6 0 L-22.4 32.2 Z" fill="#ffffff" stroke="#ffffff" stroke-width="8.4" stroke-linejoin="round"/>
+    </g>
+  </g>
+
+  <!-- wordmark -->
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif">
+    <text x="248" y="158" font-size="74" font-weight="700" fill="#f4f8ff" letter-spacing="-1.5">dplane</text>
+    <text x="250" y="196" font-size="20" fill="#9fb4d8">Roadmap &amp; orchestration for DeepSeek Harness</text>
+    <text x="250" y="228" font-size="18" fill="#6f86ad">plan <tspan fill="#5b8cff">→</tspan> features <tspan fill="#ffb454">→</tspan> sessions</text>
+  </g>
+
+  <!-- chips -->
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif" font-size="12.5">
+    <rect x="248" y="256" width="92" height="26" rx="13" fill="#12294a" stroke="#2a4468"/>
+    <text x="294" y="273" fill="#a9c1e6" text-anchor="middle">DSH 0.4.x</text>
+    <rect x="348" y="256" width="186" height="26" rx="13" fill="#0f1d33" stroke="#22345a"/>
+    <text x="441" y="273" fill="#8299bd" text-anchor="middle">/dplan new · next · auto</text>
+  </g>
+
+  <!-- workflow: one roadmap fans out into sessions and gets statuses back from dspec -->
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', sans-serif">
+    <text x="1024" y="86" font-size="11.5" fill="#5f7396" letter-spacing="1.2">SESSIONS · dspec</text>
+
+    <!-- statuses come back to the roadmap -->
+    <path d="M1140 250 C 1140 274 1110 280 1070 280 L 820 280 C 776 280 744 258 744 224 L 744 188"
+          fill="none" stroke="#2fc9b4" stroke-opacity="0.6" stroke-width="1.6" stroke-dasharray="3 6" stroke-linecap="round"/>
+    <path d="M744 176 L738 190 H750 Z" fill="#2fc9b4" fill-opacity="0.8"/>
+    <text x="930" y="298" font-size="11.5" fill="#5f7396" text-anchor="middle">statuses come from dspec</text>
+
+    <path d="M852 152 C 920 152 930 120 1024 120" fill="none" stroke="#2f9c8a" stroke-width="2" stroke-linecap="round"/>
+    <path d="M852 152 C 930 152 934 174 1024 174" fill="none" stroke="#ffb454" stroke-width="2" stroke-linecap="round"/>
+    <path d="M852 152 C 920 152 930 228 1024 228" fill="none" stroke="#33507e" stroke-width="2" stroke-linecap="round"/>
+
+    <text x="788" y="112" font-size="11" fill="#5f7396" text-anchor="middle">stages · features · deps</text>
+    <g>
+      <rect x="724" y="128" width="128" height="48" rx="24" fill="#12294a" stroke="#2f4d7e" stroke-width="1.5"/>
+      <text x="788" y="157" font-size="14" fill="#cfe0ff" text-anchor="middle">ROADMAP</text>
+    </g>
+
+    <g>
+      <rect x="1024" y="100" width="180" height="40" rx="20" fill="#0f2f2a" stroke="#2f7d6b" stroke-width="1.5"/>
+      <path d="M1044 113 l6 6 l10 -12" fill="none" stroke="#9ff0d6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="1068" y="125" font-size="13" fill="#9ff0d6">F-01 · dspec</text>
+      <text x="1188" y="125" font-size="10.5" fill="#5f9f8e" text-anchor="end">done</text>
+    </g>
+    <g>
+      <rect x="1024" y="154" width="180" height="40" rx="20" fill="#1c2438" stroke="#ffb454" stroke-width="1.5"/>
+      <path d="M1042 164 L1053 174 L1042 184 Z" fill="#ffb454" stroke="#ffb454" stroke-width="2" stroke-linejoin="round"/>
+      <text x="1064" y="179" font-size="13" fill="#ffe0b3">F-02 · dspec</text>
+      <text x="1188" y="179" font-size="10.5" fill="#ffca7a" text-anchor="end">next</text>
+    </g>
+    <g>
+      <rect x="1024" y="208" width="180" height="40" rx="20" fill="#101b31" stroke="#2a3f66" stroke-width="1.5"/>
+      <circle cx="1050" cy="228" r="5.5" fill="none" stroke="#3a557f" stroke-width="2.2"/>
+      <text x="1064" y="233" font-size="13" fill="#8fa3c4">F-03 · dspec</text>
+      <text x="1188" y="233" font-size="10.5" fill="#6f86ad" text-anchor="end">queued</text>
+    </g>
+  </g>
+</svg>
