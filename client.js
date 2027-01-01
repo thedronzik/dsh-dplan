@@ -164,13 +164,29 @@ window.__ModuleLoader__.load({
           `Очередь: ${snap.queue ?? 0}${waiting > 0 ? ` · ждут человека: ${waiting}` : ''}${errorCount > 0 ? ` · ошибок: ${errorCount}` : ''}`),
         snap.gates
           ? h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
-            `Гейты: авто build ${snap.gates.auto?.build ?? 0}/accept ${snap.gates.auto?.accept ?? 0} · ручные Γ1 ${snap.gates.manual?.g1 ?? 0}/Γ2 ${snap.gates.manual?.g2 ?? 0}`)
+            `Авто-гейты: build ${snap.gates.auto?.build ?? 0}/accept ${snap.gates.auto?.accept ?? 0}`)
+          : null,
+        snap.gates
+          ? h('div', { className: 'dsh-dplan-muted' },
+            `Ручные команды: Γ1 ${snap.gates.manual?.g1 ?? 0}/Γ2 ${snap.gates.manual?.g2 ?? 0} · парковки Γ1 ${snap.gates.parks?.g1 ?? 0}/Γ2 ${snap.gates.parks?.g2 ?? 0}`)
+          : null,
+        h('div', { className: 'dsh-dplan-muted' },
+          `Парковок всего: ${snap.parkSummary?.total ?? 0} · TRANSPORT: ${snap.transport?.total ?? 0} · параллельность: ${snap.parallelism?.maxParallelFeatures ?? 1}`),
+        snap.stopReason
+          ? h('div', { className: 'dsh-dplan-human', role: 'status' },
+            h('div', { style: { fontWeight: 600 } }, `Остановка: ${snap.stopReason}`),
+            snap.pausedReason ? h('div', { className: 'dsh-dplan-muted' }, snap.pausedReason) : null,
+            snap.stopAction ? h('div', null, `Действие: ${snap.stopAction}`) : null)
+          : null,
+        Array.isArray(snap.advisories) && snap.advisories.length > 0
+          ? h('div', { className: 'dsh-dplan-muted', style: { marginTop: 4 } },
+            `Advisory: ${snap.advisories.length} (не блокируют auto)`)
           : null,
         requiresHuman.length > 0
           ? h('div', { className: 'dsh-dplan-human', role: 'status' },
             h('div', { style: { fontWeight: 600 } }, `Требует человека: ${requiresHuman.length}`),
             ...requiresHuman.map((item) => h('div', { key: item.featureId, className: 'dsh-dplan-human-item' },
-              h('div', null, `${item.featureId}${item.parkCode ? ` · ${item.parkCode}` : ''}`),
+              h('div', null, `${item.featureId}${item.parkCode ? ` · ${item.parkCode}` : ''}${item.parkKind ? ` · ${item.parkKind}` : ''}`),
               h('div', { className: 'dsh-dplan-muted' }, item.reason || 'нужно решение'),
               h('div', null, `Действие: ${item.action}`))))
           : null,

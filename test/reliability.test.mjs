@@ -18,6 +18,8 @@ import {
   writeAutoState,
 } from '../src/roadmap.js'
 import { DplanService } from '../src/service.js'
+import { emptyRun } from '../src/autopilot.js'
+import { projectRefreshState } from '../src/project-refresh.js'
 import { compatibleProtocolService } from './protocol-fixture.mjs'
 
 const temp = async (t) => {
@@ -297,6 +299,428 @@ test('старый dspec без structured-gates паркует фичу, но �
   const state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
   assert.equal(state.mode, 'auto')
   assert.equal(state.runs['001-001-vhod'].parkCode, 'gate-capability')
+})
+
+test('done с остаточными blocker и warning остаётся accepted без accept force', async (t) => {
+  const fixture = await autoFixture(t, {
+    stage: 'done',
+    specOverrides: {
+      blockers: [{ code: 'approval-stale', message: 'остаточное замечание' }],
+      warnings: [{ code: 'project-behind', blocking: false, message: 'устаревший PROJECT.md' }],
+    },
+  })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, [])
+  const state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.runs['001-001-vhod'], undefined)
+  assert.equal(state.gates.parks.g2, 0)
+  assert.equal(fixture.executed.some((line) => line.includes('accept')), false)
+})
+
+test('advisory project-warning не паркует Γ1 и показывает безопасное действие без автозапуска', async (t) => {
+  const fixture = await autoFixture(t, {
+    specOverrides: {
+      warnings: [{ code: 'project-behind', category: 'project', blocking: false, message: 'Манифест новее PROJECT.md' }],
+    },
+  })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, ['/dspec build'])
+  const state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  const run = state.runs['001-001-vhod']
+  assert.equal(run.state, 'implementing')
+  assert.equal(run.parkCode, '')
+  assert.equal(state.gates.parks.g1, 0)
+  assert.equal(state.gates.manual.g1, 0)
+  const decisions = await readDecisions(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(decisions.some((item) => item.event === 'park'), false)
+  const status = await fixture.service.statusText(fixture.ws, '001', '')
+  assert.match(status, /project-behind/u)
+  assert.match(status, /\/dspec project refresh/u)
+})
+
+test('warning без явного blocking:false считается небезопасным и паркует Γ1', async (t) => {
+  const fixture = await autoFixture(t, {
+    specOverrides: { warnings: [{ code: 'unknown-warning', message: 'Неизвестное предупреждение' }] },
+  })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, [])
+  const state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.runs['001-001-vhod'].parkCode, 'gate-g1')
+})
+
+test('advisory autoAction project-refresh выполняется один раз, затем строится Γ1', async (t) => {
+  const warning = {
+    code: 'project-behind',
+    blocking: false,
+    autoAction: { id: 'project-refresh', command: '/dspec project refresh', safe: true },
+  }
+  const fixture = await autoFixture(t, { specOverrides: { warnings: [warning] } })
+  const original = fixture.ctx.commands.execute
+  fixture.ctx.commands.execute = async (agent, line) => {
+    const result = await original(agent, line)
+    if (line === '/dspec project refresh') fixture.setSpec({ warnings: [] })
+    return result
+  }
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, ['/dspec project refresh'])
+  await fixture.service.tickAuto(fixture.ws, '001')
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, ['/dspec project refresh', '/dspec build'])
+  const plan = await loadPlan(fixture.ws, '001')
+  const decisions = await readDecisions(fixture.ws, 'docs/plan', plan)
+  assert.equal(decisions.filter((item) => item.event === 'auto-action').length, 1)
+})
+
+test('оставшийся advisory после refresh не паркует и не запускает refresh повторно', async (t) => {
+  const warning = {
+    code: 'project-behind',
+    blocking: false,
+    autoAction: { id: 'project-refresh', command: '/dspec project refresh', safe: true },
+  }
+  const fixture = await autoFixture(t, { specOverrides: { warnings: [warning] } })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, ['/dspec project refresh', '/dspec build'])
+  const state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.gates.parks.g1, 0)
+})
+
+test('ошибка autoAction паркует auto без повтора и не ослабляет реальный blocker', async (t) => {
+  const warning = {
+    code: 'project-behind',
+    blocking: false,
+    autoAction: { id: 'project-refresh', command: '/dspec project refresh', safe: true },
+  }
+  const failed = await autoFixture(t, { specOverrides: { warnings: [warning] } })
+  failed.setCommandFailure(true)
+  await failed.service.auto(failed.ws, '001', 'orch', { kind: 'standby' })
+  await failed.service.tickAuto(failed.ws, '001')
+  const failedState = await readAutoState(failed.ws, 'docs/plan', await loadPlan(failed.ws, '001'))
+  assert.equal(failedState.mode, 'manual')
+  assert.equal(failedState.stopReason, 'refresh-failed')
+  assert.equal(failedState.runs['001-001-vhod'].parkCode, 'refresh-failed')
+  await failed.service.tickAuto(failed.ws, '001')
+  assert.deepEqual(failed.executed, ['/dspec project refresh'])
+  const failedLog = await readDecisions(failed.ws, 'docs/plan', await loadPlan(failed.ws, '001'))
+  assert.equal(failedLog.some((item) => item.event === 'auto-action-failed'), true)
+
+  const blocked = await autoFixture(t, {
+    specOverrides: {
+      warnings: [warning],
+      openQuestions: [{ id: 'q1', question: 'Нужно решение?', blocking: true }],
+    },
+  })
+  await blocked.service.auto(blocked.ws, '001', 'orch', { kind: 'standby' })
+  await blocked.service.tickAuto(blocked.ws, '001')
+  assert.deepEqual(blocked.executed, [])
+})
+
+test('blocking warning паркует Γ1 и не расширяет число парковок повторными тиками', async (t) => {
+  const fixture = await autoFixture(t, {
+    specOverrides: {
+      warnings: [{ code: 'project-blocked', blocking: true, message: 'Нужно проверить проект' }],
+    },
+  })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, [])
+  const state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.runs['001-001-vhod'].parkCode, 'gate-g1')
+  assert.equal(state.gates.parks.g1, 1)
+  assert.equal(state.gates.manual.g1, 0)
+})
+
+test('повторные тики при той же причине парковки не меняют auto.json и decisions', async (t) => {
+  const fixture = await autoFixture(t, {
+    specOverrides: { openQuestions: [{ id: 'q1', question: 'Нужна ли регистрация?', blocking: true }] },
+  })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  const plan = await loadPlan(fixture.ws, '001')
+  const autoFile = path.join(fixture.ws, 'docs', 'plan', '001-mvp', '.dplan', 'auto.json')
+  const before = await readFile(autoFile, 'utf8')
+  const decisionsBefore = (await readDecisions(fixture.ws, 'docs/plan', plan)).length
+  for (let index = 0; index < 4; index += 1) {
+    fixture.sessionState.running = index % 2 === 0
+    await fixture.service.tickAuto(fixture.ws, '001')
+  }
+  fixture.sessionState.running = false
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, [])
+  assert.equal(await readFile(autoFile, 'utf8'), before)
+  assert.equal((await readDecisions(fixture.ws, 'docs/plan', plan)).length, decisionsBefore)
+  const state = await readAutoState(fixture.ws, 'docs/plan', plan)
+  assert.equal(state.gates.parks.g1, 1)
+  assert.equal(state.gates.manual.g1, 0)
+})
+
+test('busy-сессия на draft не паркуется, а стабильная пауза получает kind stage', async (t) => {
+  const fixture = await autoFixture(t, { stage: 'draft' })
+  fixture.service.config.stageParkGraceMs = 0
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  fixture.sessionState.running = true
+  await fixture.service.tickAuto(fixture.ws, '001')
+  let plan = await loadPlan(fixture.ws, '001')
+  let state = await readAutoState(fixture.ws, 'docs/plan', plan)
+  assert.equal(state.runs['001-001-vhod'].state, 'planning')
+  assert.equal(state.runs['001-001-vhod'].parkCode, '')
+  let decisions = await readDecisions(fixture.ws, 'docs/plan', plan)
+  assert.equal(decisions.some((item) => item.event === 'park'), false)
+
+  fixture.sessionState.running = false
+  await fixture.service.tickAuto(fixture.ws, '001')
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, [])
+  await fixture.service.tickAuto(fixture.ws, '001')
+  plan = await loadPlan(fixture.ws, '001')
+  state = await readAutoState(fixture.ws, 'docs/plan', plan)
+  const run = state.runs['001-001-vhod']
+  assert.equal(run.state, 'waiting_human')
+  assert.equal(run.parkCode, 'stage-draft')
+  assert.equal(run.parkKind, 'stage')
+  assert.equal(state.parks.total, 1)
+  assert.equal(state.parks.byKind.stage, 1)
+  decisions = await readDecisions(fixture.ws, 'docs/plan', plan)
+  assert.equal(decisions.filter((item) => item.event === 'park').length, 1)
+})
+
+test('парковка gate-g1 снимается после перехода стадии в working, даже пока сессия выполняет ход', async (t) => {
+  const fixture = await autoFixture(t, {
+    specOverrides: { openQuestions: [{ id: 'q1', question: 'Нужно?', blocking: true }] },
+  })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  let state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.runs['001-001-vhod'].parkCode, 'gate-g1')
+  assert.equal(state.runs['001-001-vhod'].parkKind, 'question')
+  assert.equal(state.runs['001-001-vhod'].parkStage, 'ready')
+
+  fixture.sessionState.running = true
+  fixture.setSpec({ stage: 'working', openQuestions: [] })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  const run = state.runs['001-001-vhod']
+  assert.notEqual(run.state, 'waiting_human')
+  assert.equal(run.parkCode, '')
+  assert.equal(state.gates.parks.g1, 1)
+})
+
+test('parkKind NOT TESTED сохраняется в auto.json и различает вид причины', async (t) => {
+  const fixture = await autoFixture(t, {
+    stage: 'review',
+    specOverrides: { blockers: [{ code: 'report-not-tested', message: 'AC-2 NOT TESTED' }] },
+  })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  const state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  const run = state.runs['001-001-vhod']
+  assert.equal(run.parkCode, 'gate-g2')
+  assert.equal(run.parkKind, 'not-tested')
+  assert.deepEqual(run.parkKinds, ['not-tested'])
+  assert.equal(state.parks.byKind['not-tested'], 1)
+  const status = await fixture.service.statusText(fixture.ws, '001', '')
+  assert.match(status, /not-tested/u)
+})
+
+test('auto build считается отдельно от ручного, ручной build/accept — один раз; force не является Γ2', async (t) => {
+  const fixture = await autoFixture(t)
+  const original = fixture.ctx.commands.execute
+  fixture.ctx.commands.execute = async (agent, line) => {
+    await fixture.service.onSessionEvent(agent.session, {
+      type: 'command/run',
+      data: { commandId: 'auto-build', name: 'dspec', args: 'build' },
+    })
+    const result = await original(agent, line)
+    await fixture.service.onSessionEvent(agent.session, {
+      type: 'command/done',
+      data: { commandId: 'auto-build', kind: 'success' },
+    })
+    return result
+  }
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  let state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.gates.auto.build, 1)
+  assert.equal(state.gates.manual.g1, 0)
+
+  const emit = async (commandId, args, kind = 'success') => {
+    await fixture.service.onSessionEvent(fixture.agent.session, {
+      type: 'command/run', data: { commandId, name: 'dspec', args },
+    })
+    await fixture.service.onSessionEvent(fixture.agent.session, {
+      type: 'command/done', data: { commandId, kind },
+    })
+  }
+  await emit('manual-build', 'build')
+  await emit('manual-build', 'build')
+  await emit('manual-accept', 'accept')
+  await emit('manual-force', 'accept force')
+  await emit('manual-failed', 'build', 'error')
+  state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.gates.manual.g1, 1)
+  assert.equal(state.gates.manual.g2, 1)
+  assert.equal(state.gates.auto.build, 1)
+})
+
+test('порог TRANSPORT-ретраев пауза auto без новых сессий, plugin-retry не считается', async (t) => {
+  const fixture = await autoFixture(t)
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  for (let index = 0; index < 4; index += 1) {
+    await fixture.service.onSessionEvent(fixture.agent.session, {
+      type: 'llm/retry',
+      time: Date.now(),
+      data: { failure: { code: 'TRANSPORT' } },
+    })
+  }
+  let state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.mode, 'auto')
+  assert.equal(state.transport.total, 4)
+  await fixture.service.onSessionEvent(fixture.agent.session, {
+    type: 'llm/retry',
+    time: Date.now(),
+    data: { failure: { code: 'TRANSPORT' } },
+  })
+  state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.mode, 'manual')
+  assert.equal(state.stopReason, 'transport-unstable')
+  assert.equal(state.transport.total, 5)
+  assert.equal(state.transport.byFeature['001-001-vhod'], 5)
+  assert.equal(state.transport.bySession['feat-1'], 5)
+  assert.deepEqual(fixture.executed, [])
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, [])
+  assert.equal(state.gates.auto.build, 0)
+
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.mode, 'auto')
+  assert.deepEqual(state.transport.recent, [])
+})
+
+test('второй build после исчерпанного лимита не отправляется без явного /dplan auto', async (t) => {
+  const fixture = await autoFixture(t, { stage: 'ready' })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, ['/dspec build'])
+  let plan = await loadPlan(fixture.ws, '001')
+  let state = await readAutoState(fixture.ws, 'docs/plan', plan)
+  const run = state.runs['001-001-vhod']
+  assert.equal(run.actionCounts.build, 1)
+  run.state = 'planning'
+  run.actionCompletedAt = ''
+  await writeAutoState(fixture.ws, 'docs/plan', plan, state)
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, ['/dspec build'])
+  state = await readAutoState(fixture.ws, 'docs/plan', plan)
+  assert.equal(state.runs['001-001-vhod'].state, 'error')
+  assert.equal(state.runs['001-001-vhod'].parkCode, 'action-limit')
+
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, ['/dspec build', '/dspec build'])
+})
+
+test('maxParallelFeatures=1 не стартует вторую фичу при активной первой; 2 — стартует', async (t) => {
+  const ws = await temp(t)
+  await createPlan(ws, { title: 'Параллельность', size: 'medium' })
+  const first = await addFeature(ws, { title: 'Первая', purpose: 'Первый результат' })
+  const second = await addFeature(ws, { title: 'Вторая', purpose: 'Второй результат' })
+  await markClarificationsReviewed(ws, '001')
+  const plan = await setApprovedRevision(ws, '001', (await loadPlan(ws, '001')).revision)
+  const f1 = first.feature.id
+  const f2 = second.feature.id
+  const makeState = async () => {
+    await writeAutoState(ws, 'docs/plan', plan, {
+      schemaVersion: 3, mode: 'auto', controllerSessionId: 'orch', generation: 0, queue: [f2],
+      runs: { [f1]: { ...emptyRun(), state: 'implementing', sessionId: 's1' } },
+    })
+  }
+  const makeService = async (limit) => {
+    const protocol = compatibleProtocolService()
+    const ctx = {
+      get(name) { return name === 'dspecProtocol' ? protocol : undefined },
+      workingDirectory: { defaultDirectory: ws },
+      logger: { warn() {} },
+    }
+    const service = new DplanService(ctx, { disableTimers: true, maxParallelFeatures: limit })
+    service.statusesDetailed = async () => ({
+      plan,
+      statuses: { [f1]: { key: 'new' }, [f2]: { key: 'new' } },
+    })
+    return service
+  }
+  await makeState()
+  const serial = await makeService(1)
+  const firstTick = await serial.autopilot.prepareTick(ws, '001', 'docs/plan', {})
+  assert.equal(firstTick.action, null)
+  let state = await readAutoState(ws, 'docs/plan', plan)
+  assert.deepEqual(state.queue, [f2])
+
+  await makeState()
+  const parallel = await makeService(2)
+  const secondTick = await parallel.autopilot.prepareTick(ws, '001', 'docs/plan', {})
+  assert.equal(secondTick.action?.kind, 'start')
+  assert.equal(secondTick.action?.featureId, f2)
+  state = await readAutoState(ws, 'docs/plan', plan)
+  assert.equal(state.pendingAction?.featureId, f2)
+})
+
+test('capability project-refresh-version: refresh одной версии фиксируется глобально и не повторяется', async (t) => {
+  const warning = {
+    code: 'project-behind',
+    blocking: false,
+    message: 'Манифест новее PROJECT.md',
+    autoAction: { id: 'project-refresh', command: '/dspec project refresh', safe: true },
+  }
+  const fixture = await autoFixture(t, {
+    specOverrides: {
+      warnings: [warning],
+      capabilities: ['structured-blockers', 'structured-questions', 'report-freshness', 'structured-gates', 'project-refresh-version'],
+      project: { refreshKey: 'manifest-v1' },
+    },
+  })
+  const original = fixture.ctx.commands.execute
+  fixture.ctx.commands.execute = async (agent, line) => {
+    const result = await original(agent, line)
+    if (line === '/dspec project refresh') fixture.setSpec({ warnings: [] })
+    return result
+  }
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  await fixture.service.tickAuto(fixture.ws, '001')
+  assert.deepEqual(fixture.executed, ['/dspec project refresh', '/dspec build'])
+  assert.equal((await projectRefreshState(fixture.ws, 'docs/plan', 'manifest-v1')).state, 'ok')
+  const state = await readAutoState(fixture.ws, 'docs/plan', await loadPlan(fixture.ws, '001'))
+  assert.equal(state.runs['001-001-vhod'].actionCounts.refresh, 1)
+  assert.equal(state.runs['001-001-vhod'].actionCounts.build, 1)
+})
+
+test('panelSnapshot показывает parks, manual и auto раздельно и не смешивает их с park-событиями', async (t) => {
+  const fixture = await autoFixture(t, {
+    specOverrides: { openQuestions: [{ id: 'q1', question: 'Нужно?', blocking: true }] },
+  })
+  await fixture.service.auto(fixture.ws, '001', 'orch', { kind: 'standby' })
+  await fixture.service.tickAuto(fixture.ws, '001')
+  const originalGet = fixture.ctx.agents.get
+  fixture.ctx.agents.get = (id) => id === 'orch'
+    ? { id: 'orch', session: { id: 'orch', header: { cwd: fixture.ws } } }
+    : originalGet(id)
+  await fixture.service.bindPlan(fixture.ws, '001', 'orch')
+  const snapshot = await fixture.service.panelSnapshot('orch')
+  assert.equal(snapshot.gates.parks.g1, 1)
+  assert.equal(snapshot.gates.manual.g1, 0)
+  assert.equal(snapshot.parkSummary.byKind.question, 1)
+  assert.equal(snapshot.activeParks.length, 1)
+  assert.equal(snapshot.activeParks[0].parkKind, 'question')
+  assert.equal(snapshot.transport.total, 0)
+  assert.equal(snapshot.parallelism.maxParallelFeatures, 1)
+  assert.match(snapshot.activeParks[0].action, /ответьте/u)
 })
 
 test('detach удаляет привязку, снимает промпт и не подставляет единственный план', async (t) => {

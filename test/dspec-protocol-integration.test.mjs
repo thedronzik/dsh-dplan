@@ -332,6 +332,9 @@ test('авторежим при недоступной сессии сначал
   assert.equal(world.prompts.length, 0)
   const continued = await loadPlan(world.ws, '001')
   assert.notEqual(continued.features[0].spec.sessionId, 'feat-1')
+  const afterContinue = await readDecisions(world.ws, 'docs/plan', continued)
+  assert.equal(afterContinue.filter((item) => item.event === 'continue').length, 1)
+  assert.equal(afterContinue.find((item) => item.event === 'continue').trigger, 'auto-continue')
   await world.service.tickAuto(world.ws, '001')
   assert.deepEqual(world.executed, ['/dspec continue auth', '/dspec build'])
   assert.equal(world.prompts.length, 0)
@@ -351,7 +354,7 @@ test('нечитаемая сессия паркуется с session-unreadable
   const parked = await readAutoState(world.ws, 'docs/plan', before)
   assert.equal(parked.mode, 'auto')
   assert.equal(parked.runs[world.feature.id].parkCode, 'session-unreadable')
-  assert.match(parked.runs[world.feature.id].parkedReason, /\/dplan continue /u)
+  assert.match(parked.runs[world.feature.id].parkedReason, /\/dplan, затем \/dplan continue /u)
   const logBefore = await readDecisions(world.ws, 'docs/plan', before)
   assert.equal(logBefore.length, 1)
   assert.equal(logBefore[0].event, 'park')
@@ -363,15 +366,19 @@ test('нечитаемая сессия паркуется с session-unreadable
   const linked = await loadPlan(world.ws, '001')
   assert.equal(linked.features[0].spec.sessionId, continued.sessionId)
   assert.equal(linked.features[0].spec.dir, before.features[0].spec.dir)
+  const afterContinue = await readAutoState(world.ws, 'docs/plan', linked)
+  assert.equal(afterContinue.runs[world.feature.id].sessionId, continued.sessionId)
+  assert.equal(afterContinue.runs[world.feature.id].parkCode, '')
 
   world.ctx.sessionController.state = originalState
   world.state.stage = 'review'
   await world.service.tickAuto(world.ws, '001')
   assert.deepEqual(world.executed, ['/dspec continue auth', '/dspec accept'])
   const logAfter = await readDecisions(world.ws, 'docs/plan', await loadPlan(world.ws, '001'))
-  assert.equal(logAfter.length, 2)
+  assert.equal(logAfter.length, 3)
   assert.equal(logAfter[0].event, 'park')
-  assert.equal(logAfter[1].event, 'accept')
+  assert.equal(logAfter[1].event, 'continue')
+  assert.equal(logAfter[2].event, 'accept')
   const status = await world.service.statusText(world.ws, '001', '')
   assert.match(status, /Гейты:/u)
   world.agents.set('orch', { id: 'orch', session: { id: 'orch', header: { cwd: world.ws } } })
@@ -381,7 +388,7 @@ test('нечитаемая сессия паркуется с session-unreadable
   assert.equal(snapshot.gates.auto.accept, 1)
 })
 
-test('после ошибки отправки /dspec continue повтор открывает новый чат, а не переиспользует использованный', async (t) => {
+test('после ошибки отправки /dspec continue повтор переиспользует тот же recovery-чат', async (t) => {
   const world = await autoWorld(t)
   const original = world.ctx.commands.execute
   let failOnce = true
@@ -399,10 +406,76 @@ test('после ошибки отправки /dspec continue повтор от
   assert.equal((await loadPlan(world.ws, '001')).features[0].spec.sessionId, 'feat-1')
   const second = await world.service.continueFeature(world.ws, '001', world.feature.id)
   assert.equal(second.ok, true)
-  assert.equal(world.created.length, 2)
-  assert.notEqual(second.sessionId, first.sessionId)
+  assert.equal(world.created.length, 1)
+  assert.equal(second.sessionId, first.sessionId)
   assert.equal((await loadPlan(world.ws, '001')).features[0].spec.sessionId, second.sessionId)
   assert.equal(world.prompts.length, 0)
+})
+
+test('continue из чистого чата сам находит единственный план по ID фичи', async (t) => {
+  const world = await autoWorld(t, { oldSessionAvailable: false })
+  const located = await world.service.resolvePlanForContinue(world.ws, world.feature.id)
+  assert.equal(located.ok, true)
+  assert.equal(located.plan.id, '001')
+  await world.service.bindPlan(world.ws, located.plan.id, 'fresh-chat')
+  const result = await world.service.continueFeature(world.ws, located.plan.id, world.feature.id)
+  assert.equal(result.ok, true)
+  assert.equal(world.created.length, 1)
+  assert.equal(result.sessionId, world.created[0])
+})
+
+test('неподтверждённая привязка сохраняет чат unconfirmed и повторно его не дублирует', async (t) => {
+  const world = await autoWorld(t, { oldSessionAvailable: false })
+  world.service.config.continueConfirmTimeoutMs = 0
+  const original = world.ctx.commands.execute
+  world.ctx.commands.execute = async (agent, line) => {
+    if (line.startsWith('/dspec continue ')) {
+      world.executed.push(line)
+      return { kind: 'success', text: 'Спека уже активна в этом чате' }
+    }
+    return original(agent, line)
+  }
+  const first = await world.service.continueFeature(world.ws, '001', world.feature.id)
+  assert.equal(first.ok, false)
+  assert.equal(first.code, 'continue-unconfirmed')
+  assert.equal(world.created.length, 1)
+  assert.equal((await loadPlan(world.ws, '001')).features[0].spec.sessionId, 'feat-1')
+  await mkdir(path.join(world.ws, '.dspec', 'sessions'), { recursive: true })
+  await writeFile(path.join(world.ws, '.dspec', 'sessions', `${first.sessionId}.json`), JSON.stringify({ spec: 'auth', session: { id: first.sessionId } }))
+  const second = await world.service.continueFeature(world.ws, '001', world.feature.id)
+  assert.equal(second.ok, true)
+  assert.equal(second.sessionId, first.sessionId)
+  assert.equal(world.created.length, 1)
+  assert.equal((await loadPlan(world.ws, '001')).features[0].spec.sessionId, first.sessionId)
+})
+
+test('валидный typed binding не заменяет указатель: без него чат остаётся unconfirmed и переиспользуется', async (t) => {
+  const world = await autoWorld(t, { oldSessionAvailable: false })
+  world.service.config.continueConfirmTimeoutMs = 0
+  const original = world.ctx.commands.execute
+  world.ctx.commands.execute = async (agent, line) => {
+    if (line.startsWith('/dspec continue ')) {
+      world.executed.push(line)
+      return {
+        kind: 'success',
+        text: 'ok',
+        binding: { specId: 'auth', specDir: 'context/spec/auth', sessionId: agent.id, bound: true, reason: 'bound' },
+      }
+    }
+    return original(agent, line)
+  }
+  const first = await world.service.continueFeature(world.ws, '001', world.feature.id)
+  assert.equal(first.ok, false)
+  assert.equal(first.code, 'continue-unconfirmed')
+  assert.match(first.text, /типизированный binding/u)
+  assert.equal(world.created.length, 1)
+  assert.equal((await loadPlan(world.ws, '001')).features[0].spec.sessionId, 'feat-1')
+  await mkdir(path.join(world.ws, '.dspec', 'sessions'), { recursive: true })
+  await writeFile(path.join(world.ws, '.dspec', 'sessions', `${first.sessionId}.json`), JSON.stringify({ spec: 'auth' }))
+  const second = await world.service.continueFeature(world.ws, '001', world.feature.id)
+  assert.equal(second.ok, true)
+  assert.equal(second.sessionId, first.sessionId)
+  assert.equal(world.created.length, 1)
 })
 
 test('свободный текст не является разрешением на запись и не запускает /dspec build', async (t) => {

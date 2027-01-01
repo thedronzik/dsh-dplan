@@ -2,6 +2,15 @@
 
 Все заметные изменения dsh-dplan. Формат: `## <версия> — <дата>` и список пунктов.
 
+## 0.4.0 — 2027-01-01
+
+- Планирование ограничено бюджетом: small/medium/auto — 2–4 фичи (medium/auto), 1–2 doneWhen на фичу и ≤16 всего; превышение блокирует Approve, `large` остаётся явным выбором. Бюджет виден в `planTool`, readiness и до Approve.
+- Введён лимит 6 содержательных ревизий без нового требования; no-op правки не тратят бюджет, повторный validate неизменённой ревизии не запускает валидатор.
+- Парковки получили сохраняемый вид (question, FAIL, NOT TESTED, stale, warning, capability, session, stage); busy-сессии и transient draft/working больше не создают шум, устаревший gate-park снимается после смены стадии.
+- Auto-continue пишет одно решение и переиспользует один recovery-чат; `result.binding` валидируется, но источником истины остаётся указатель dspec. Ручные build/accept считаются отдельно от auto.
+- `maxParallelFeatures` (1 cost-first по умолчанию, 2 speed-first), лимит 1 refresh/build/accept на фичу, пауза `transport-unstable` по DSH TRANSPORT-ретраям и общий refresh по версии проекта при capability dspec.
+- `status`/панель разделяют auto/manual gates, parks, advisories, TRANSPORT, параллельность, `stopReason` и действие оператора; контракт и документация обновлены штатной генерацией.
+
 ## 0.3.0 — 2026-12-30
 
 - Автостарт фичи сохраняет ревизию плана и проходит preflight; обнаружение auto после рестарта сервера, запуск и продолжение работают с реестром workspace без `workspace.path` (DSH 0.4.x).

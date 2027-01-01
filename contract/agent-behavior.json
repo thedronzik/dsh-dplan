@@ -74,10 +74,10 @@
       "effect": "strengthen",
       "strength": "hard",
       "audience": "model",
-      "statement": "Авторежим вызывает точные /dspec build или /dspec accept только при совместимом runtime-сервисе dspecProtocol, актуальном одобрении и capability structured-gates. /dspec build разрешён только при gates.g1.ready и отсутствии настоящих вопросов, блокеров и предупреждений; /dspec accept — только при gates.g2.ready, свежем отчёте, всех AC = PASS и отсутствии настоящих вопросов и блокеров. FAIL, NOT TESTED, устаревший отчёт, вопрос или отсутствие capability паркуют фичу без разрешающей команды; несовместимый dspecProtocol переводит авторежим в ручной. accept force и системные approval не выдаются.",
-      "mechanism": "Autopilot: inspectDspecProtocol перед запуском, продолжением, гейтами и применением результата; exactGateProblem проверяет capability structured-gates, gates.g1/g2, blockers, warnings и openQuestions отдельно. Без regex по тексту.",
-      "sources": ["src/autopilot.js", "src/service.js", "src/dspec.js", "src/dspec-protocol.js"],
-      "tests": ["test/autopilot.test.mjs", "test/dspec.test.mjs", "test/reliability.test.mjs", "test/dspec-protocol-integration.test.mjs"]
+      "statement": "Авторежим вызывает точные /dspec build или /dspec accept только при совместимом dspecProtocol, актуальном одобрении и capability structured-gates. /dspec build разрешён только при gates.g1.ready без настоящих вопросов, блокеров и blocking warning; /dspec accept — при gates.g2.ready, свежем отчёте и PASS. Advisory blocking=false не паркует. Вид причины сохраняется раздельно: question, FAIL, NOT TESTED, stale, warning, blocker, capability, protocol, session, stage. FAIL/NOT TESTED/stale/вопрос/blocker/blocking warning/отсутствие capability паркуют без разрешающей команды. Для advisory project-refresh допустим только id=project-refresh, safe=true, /dspec project refresh; при capability project-refresh-version один refresh фиксируется на refreshKey версии проекта, иначе остаётся один refresh на фичу. На Γ2 autoAction не выполняется. accept force и системные approval не выдаются.",
+      "mechanism": "src/gate-policy.js: evaluateGate проверяет capability, blockers/warnings/openQuestions, gates.g1/g2 и возвращает kind/kinds; openQuestions учитывает state=resolved; blockers report-fail/report-not-tested/report-stale классифицируются. Autopilot сохраняет parkKind/parkKinds в auto.json и считает parks по видам. prepareTick готовит только безопасный refresh; src/project-refresh.js ведёт общий журнал по refreshKey при capability project-refresh-version, без неё — fallback run.autoActions.",
+      "sources": ["src/autopilot.js", "src/gate-policy.js", "src/project-refresh.js", "src/service.js", "src/dspec.js", "src/dspec-protocol.js"],
+      "tests": ["test/gate-policy.test.mjs", "test/project-refresh.test.mjs", "test/autopilot.test.mjs", "test/dspec.test.mjs", "test/reliability.test.mjs", "test/dspec-protocol-integration.test.mjs"]
     },
     {
       "id": "AUTO-RECOVERY-01",
@@ -85,10 +85,10 @@
       "effect": "strengthen",
       "strength": "hard",
       "audience": "system",
-      "statement": "Если состояние сессии фичи нечитаемо, авторежим паркует фичу с кодом session-unreadable, сохраняет spec.sessionId и не перезаписывает журнал сессии. Продолжение выполняется только явной командой /dplan continue в новом чистом чате; в активном auto она разрешена именно для нечитаемой сессии. Статус и панель показывают причину парковки, требуемое действие оператора и число автоматических и ручных гейтов.",
-      "mechanism": "featureSessionState возвращает unreadable при ошибке controller.state/resolveAgent; prepareTick паркует с session-unreadable; continueFeatureLocked разрешает ручное продолжение в auto только при unreadable; operatorActionFor и panelSnapshot отдают причину и действие.",
-      "sources": ["src/autopilot.js", "src/service.js", "src/roadmap.js", "client.js"],
-      "tests": ["test/reliability.test.mjs", "test/dspec-protocol-integration.test.mjs", "test/workspace.test.mjs"]
+      "statement": "Если сессия фичи нечитаема, авторежим паркует её как session-unreadable, сохраняет spec.sessionId и не перезаписывает журнал. В новом чате достаточно /dplan continue <id>: при однозначном ID план привязывается сам; подсказка не требует предварительного /dplan. В auto продолжение разрешено для нечитаемой сессии. Источник истины привязки — указатель .dspec/sessions/<sessionId>.json; результат.binding используется как типизированное свидетельство и диагностика, но без указателя связка остаётся unconfirmed. Текст не подтверждение. Один recovery-чат переиспользуется при unconfirmed, failed и ошибке команды, если он не занят чужой спекой; после подтверждения plan sessionId и auto run обновляются один раз. Один auto-continue пишет одно решение auto-continue, ручной — одно manual-continue. Ручные /dspec build и /dspec accept считаются отдельно от auto; force не считается ручным Γ2. Повторный park с тем же ключом не меняет auto.json и decisions.",
+      "mechanism": "featureSessionState → session-unreadable; parkRun хранит parkKind/parkKinds/parkStage и подавляет тот же ключ. continueFeatureLocked валидирует binding и переиспользует launches.json того же kind/specId/fromSessionId в created/dispatching/unconfirmed/failed без чужого указателя; reconcileManualContinue пишет manual-continue только при auto=false. onSessionEvent сопоставляет command/run и command/done, помечает auto-origin в runDspecCommand и один раз увеличивает gates.manual по commandId. prepareTick не паркует busy-сессию и снимает устаревший gate-park после смены стадии.",
+      "sources": ["src/autopilot.js", "src/service.js", "src/auto-telemetry.js", "src/gate-policy.js", "client.js"],
+      "tests": ["test/gate-policy.test.mjs", "test/reliability.test.mjs", "test/dspec-protocol-integration.test.mjs", "test/workspace.test.mjs"]
     },
     {
       "id": "PLAN-BUDGET-01",
@@ -96,10 +96,10 @@
       "effect": "guide",
       "strength": "soft",
       "audience": "model",
-      "statement": "Планировщик выбирает size плана (small 2–4 фичи, medium 4–6, large без искусственного ограничения), считает фичу самостоятельным пользовательским результатом и включает сквозные требования в AC функциональных фич. Валидатор предупреждает о превышении бюджета, переразмеренных карточках и фиче, зависящей от всех остальных без собственных пользовательских AC. После 2–3 содержательных правок без нового требования план представляется на Approve; readiness проверяется по изменённым фичам, а повторный validate неизменённой ревизии компактен.",
-      "mechanism": "plan.size в validatePlan/updatePlanMeta; planReadiness добавляет предупреждения plan-budget-size, cross-cutting-feature, plan-budget и feature-budget; planTool возвращает компактный get, scoped readiness и approveRecommended после 3 правок без требования.",
-      "sources": ["src/planning.js", "src/roadmap.js", "src/service.js", "src/tools.js"],
-      "tests": ["test/roadmap.test.mjs", "test/planning.test.mjs"]
+      "statement": "Планировщик выбирает size (small 1–3 фичи, medium 2–4, auto проверяется как medium, large — явный выбор без лимита фич), оставляет 1–2 верхнеуровневых doneWhen на фичу и ≤16 всего для small/medium/auto, не дублирует общие CLI-правила и сохраняет полный scope/outOfScope. Превышение бюджета блокирует Approve, а не остаётся тихим предупреждением; large — явный escape. После 2–3 содержательных правок план представляется на Approve; жёсткий предел — 6 ревизий без нового требования, новое требование фиксируется record_decision. Повторный validate неизменённой ревизии компактен и не вызывает валидатор.",
+      "mechanism": "src/plan-budget.js: planBudget считает фичи, doneWhen и лимиты; planReadiness добавляет бюджетные ошибки; planSummary/planTool/guard показывают budget до Approve; planTool считает только реально изменившие revision правки, сбрасывает счётчик на record_decision/set_open_questions/mark_clarified и сравнивает revision+SHA-256 до validatePlan.",
+      "sources": ["src/planning.js", "src/plan-budget.js", "src/roadmap.js", "src/service.js", "src/tools.js"],
+      "tests": ["test/plan-budget.test.mjs", "test/roadmap.test.mjs", "test/planning.test.mjs"]
     },
     {
       "id": "AUTO-ARBITER-01",
@@ -129,9 +129,9 @@
       "effect": "strengthen",
       "strength": "hard",
       "audience": "system",
-      "statement": "Пауза не является окончательной: после снятия вопроса, блокера или иной причины при всё ещё активном auto фича возвращается в работу, а независимые фичи продолжаются. Пока есть очередь, активные или припаркованные фичи, mode=auto не переводится в manual; autoReturn срабатывает только при пустой очереди и завершённых всех фичах. После ручного ответа, /dspec build или /dspec accept следующий тик продолжает работу без повторного /dplan auto. Явный /dplan manual немедленно отключает автономию, а ошибки запуска требуют явного /dplan auto.",
-      "mechanism": "runs[].state/parkedReason/parkCode пересматриваются каждым тиком; autoReturn требует пустую очередь и все статусы done; appendDecision пишет причины start/build/accept/park/protocol-manual/no-progress, счётчики гейтов хранятся в auto.json.",
-      "sources": ["src/autopilot.js"],
+      "statement": "Пауза safety-гейта не окончательна: после снятия вопроса/blocker при активном auto фича возвращается в работу, а независимые фичи продолжаются. Пока есть очередь, активные или припаркованные фичи, mode=auto не переводится в manual; autoReturn срабатывает только при пустой очереди и всех done. Ручной ответ/build/accept продолжает работу без повторного /dplan auto. Ошибка команды, исчерпанный лимит auto-действия, failed/unknown project refresh и TRANSPORT-нестабильность не повторяются автоматически и требуют явного /dplan auto; ошибки не маскируются под park. /dplan manual немедленно отключает автономию.",
+      "mechanism": "prepareTick пересматривает run; failRun переводит ошибку в terminal error, pauseState — в manual с машинным stopReason; autoApplyRequest сбрасывает error-run и счётчики действий только по явной команде auto; autoReturn требует пустую очередь и все done; appendDecision пишет причины start/build/accept/park/auto-action/no-progress/action-limit/transport-unstable.",
+      "sources": ["src/autopilot.js", "src/auto-telemetry.js"],
       "tests": ["test/reliability.test.mjs"]
     },
     {
@@ -144,6 +144,17 @@
       "mechanism": "resolveFeature до блокировки, плановый launch-lease, launches.json, marker index.",
       "sources": ["src/service.js", "src/dspec.js"],
       "tests": ["test/autopilot.test.mjs", "test/dspec.test.mjs", "test/reliability.test.mjs"]
+    },
+    {
+      "id": "AUTO-ECONOMY-01",
+      "title": "Параллельность, лимиты действий и DSH TRANSPORT разделены",
+      "effect": "restrict",
+      "strength": "hard",
+      "audience": "system",
+      "statement": "Число одновременно активных фич ограничено maxParallelFeatures: 1 по умолчанию (cost-first), 2 — явный speed-first; waiting_human/error слот не занимают. На одну активацию auto разрешены один refresh, один build и один accept на фичу; счётчик расходуется до отправки команды, ошибка терминальна и требует /dplan auto. DSH llm/retry с failure.code=TRANSPORT считается отдельно по feature/session и не является plugin-retry; порог в окне переводит auto в manual с stopReason transport-unstable без новых сессий. project refresh при capability project-refresh-version ограничен одним успешным/неуспешным claim на refreshKey; failed/unknown не повторяется без явного auto. Без capability действует per-feature fallback.",
+      "mechanism": "DplanService.config.maxParallelFeatures и очередь в prepareTick; actionCounts в run резервируется в executeAction preflight; onSessionEvent(llm/retry) → Autopilot.recordTransportRetry → pauseState('transport-unstable'); claim/finish/clear в src/project-refresh.js; журнал docs/plan/.dplan/project-refresh.json общий для планов workspace.",
+      "sources": ["src/autopilot.js", "src/service.js", "src/auto-telemetry.js", "src/project-refresh.js"],
+      "tests": ["test/reliability.test.mjs", "test/project-refresh.test.mjs"]
     },
     {
       "id": "CTX-ISOLATION-01",

@@ -14,9 +14,11 @@ import { normalizeDspecStage } from './dspec.js'
 import { inspectDspecProtocol } from './dspec-protocol.js'
 import { nowIso } from './util.js'
 import { withFileLock, withLock } from './lock.js'
+import { evaluateGate } from './gate-policy.js'
+export { evaluateGate }
+import { recentTransportCount, recordTransportRetry } from './auto-telemetry.js'
+import { claimProjectRefresh, clearFailedProjectRefresh, finishProjectRefresh, refreshKeyOf, releaseProjectRefreshClaim } from './project-refresh.js'
 
-const REQUIRED_CAPABILITIES = ['structured-blockers', 'structured-questions', 'report-freshness']
-const STRUCTURED_GATES_CAPABILITY = 'structured-gates'
 const PENDING_TIMEOUT_MS = 60000
 
 export function emptyRun() {
@@ -26,8 +28,16 @@ export function emptyRun() {
     pendingAction: null,
     parkedReason: '',
     parkCode: '',
+    parkKey: '',
+    parkKind: '',
+    parkKinds: [],
+    parkStage: '',
     parkedAt: '',
+    stageStableSince: '',
+    stageStableKey: '',
+    stageStableTicks: 0,
     actionCompletedAt: '',
+    actionCounts: { refresh: 0, build: 0, accept: 0 },
     attempts: 0,
     updatedAt: nowIso(),
   }
@@ -55,12 +65,35 @@ function isActiveRun(run) {
   return Boolean(run) && !['waiting_human', 'error', 'done'].includes(run.state)
 }
 
-function parkRun(run, reason, code = '') {
-  if (run.state === 'waiting_human' && run.parkedReason === reason && run.parkCode === code) return false
+function actionKindOf(action) {
+  if (action?.kind === 'refresh') return 'refresh'
+  if (action?.kind === 'command' && action.command === '/dspec build') return 'build'
+  if (action?.kind === 'command' && action.command === '/dspec accept') return 'accept'
+  return ''
+}
+
+function actionCount(run, kind) {
+  return Number(run?.actionCounts?.[kind]) || 0
+}
+
+function ensureRunCollections(run) {
+  run.actionCounts ??= { refresh: 0, build: 0, accept: 0 }
+  for (const kind of ['refresh', 'build', 'accept']) run.actionCounts[kind] = actionCount(run, kind)
+  run.autoActions = Array.isArray(run.autoActions) ? run.autoActions : []
+  run.parkKinds = Array.isArray(run.parkKinds) ? run.parkKinds : []
+}
+
+function parkRun(run, reason, code = '', key = '', park = {}) {
+  const parkKey = key || code || reason
+  if (run.state === 'waiting_human' && run.parkKey === parkKey) return false
   run.state = 'waiting_human'
   run.parkedReason = reason
   run.parkCode = code
-  run.parkedAt = run.parkedAt || nowIso()
+  run.parkKey = parkKey
+  run.parkKind = park.kind || ''
+  run.parkKinds = Array.isArray(park.kinds) && park.kinds.length > 0 ? park.kinds : (park.kind ? [park.kind] : [])
+  run.parkStage = park.stage || ''
+  run.parkedAt = nowIso()
   run.updatedAt = nowIso()
   return true
 }
@@ -79,10 +112,14 @@ function clearPark(run, state) {
     run.state = state
     changed = true
   }
-  if (run.parkedReason || run.parkedAt || run.parkCode) {
+  if (run.parkedReason || run.parkedAt || run.parkCode || run.parkKey) {
     run.parkedReason = ''
     run.parkedAt = ''
     run.parkCode = ''
+    run.parkKey = ''
+    run.parkKind = ''
+    run.parkKinds = []
+    run.parkStage = ''
     changed = true
   }
   if (changed) run.updatedAt = nowIso()
@@ -90,9 +127,27 @@ function clearPark(run, state) {
 }
 
 function bumpGate(state, group, key) {
-  state.gates ??= { auto: { build: 0, accept: 0 }, manual: { g1: 0, g2: 0 } }
-  state.gates[group] ??= group === 'auto' ? { build: 0, accept: 0 } : { g1: 0, g2: 0 }
+  state.gates ??= { auto: { build: 0, accept: 0 }, manual: { g1: 0, g2: 0 }, parks: { g1: 0, g2: 0 } }
+  state.gates[group] ??= group === 'auto' ? { build: 0, accept: 0 } : group === 'parks' ? { g1: 0, g2: 0 } : { g1: 0, g2: 0 }
   state.gates[group][key] = (Number(state.gates[group][key]) || 0) + 1
+}
+
+function bumpPark(state, code, kind) {
+  state.parks ??= { total: 0, byKind: {}, byCode: {} }
+  state.parks.total = (Number(state.parks.total) || 0) + 1
+  state.parks.byKind ??= {}
+  state.parks.byCode ??= {}
+  const label = kind || 'error'
+  state.parks.byKind[label] = (Number(state.parks.byKind[label]) || 0) + 1
+  state.parks.byCode[code || 'unknown'] = (Number(state.parks.byCode[code || 'unknown']) || 0) + 1
+  if (code === 'gate-g1') bumpGate(state, 'parks', 'g1')
+  else if (code === 'gate-g2') bumpGate(state, 'parks', 'g2')
+}
+
+function parkWithMetrics(state, run, reason, code, key = code, park = {}) {
+  const changed = parkRun(run, reason, code, key, park)
+  if (changed) bumpPark(state, code, park.kind || 'error')
+  return changed
 }
 
 async function logAuto(workspace, planDir, plan, entry) {
@@ -103,67 +158,13 @@ async function logAuto(workspace, planDir, plan, entry) {
   })
 }
 
-function pauseState(state, reason) {
+function pauseState(state, reason, stopReason = '') {
   state.mode = 'manual'
   state.controllerSessionId = null
   state.generation = (state.generation ?? 0) + 1
   state.pausedReason = reason
+  state.stopReason = stopReason
   return state
-}
-
-function gateFail(code, reason) {
-  return { ok: false, code, reason }
-}
-
-function itemText(item) {
-  return item?.message ?? item?.code ?? item?.text ?? item?.question ?? String(item)
-}
-
-function exactGateProblem(exact, stage) {
-  if (!exact || typeof exact !== 'object') return gateFail('no-exact-status', 'точная стадия dspec недоступна; без неё авторешение небезопасно')
-  if (!Number.isInteger(exact.contractVersion) || exact.contractVersion < 1) {
-    return gateFail('gate-protocol', 'сервис статуса dspec не сообщил версию контракта')
-  }
-  const capabilities = Array.isArray(exact.capabilities) ? exact.capabilities : []
-  const missingCapabilities = REQUIRED_CAPABILITIES.filter((item) => !capabilities.includes(item))
-  if (missingCapabilities.length > 0) {
-    return gateFail('gate-protocol', `сервис статуса dspec не поддерживает: ${missingCapabilities.join(', ')}`)
-  }
-  if (!Array.isArray(exact.blockers) || !Array.isArray(exact.warnings) || !Array.isArray(exact.openQuestions)) {
-    return gateFail('gate-protocol', 'статус dspec не содержит структурированных blockers, warnings и openQuestions')
-  }
-  if (!capabilities.includes(STRUCTURED_GATES_CAPABILITY) || !exact.gates || typeof exact.gates !== 'object') {
-    return gateFail('gate-capability', 'сервис статуса dspec не публикует structured-gates; штатный гейт недоступен, нужен человек')
-  }
-  const open = exact.openQuestions.filter((question) => question && question.blocking !== false && question.resolved !== true)
-  if (open.length > 0) return gateFail(stage === 'review' ? 'gate-g2' : 'gate-g1', `открытые вопросы dspec: ${open.slice(0, 2).map(itemText).join('; ')}`)
-  if (exact.blockers.length > 0) {
-    return gateFail(stage === 'review' ? 'gate-g2' : 'gate-g1', `блокеры dspec: ${exact.blockers.slice(0, 2).map(itemText).join('; ')}`)
-  }
-  if (stage === 'ready') {
-    if (exact.warnings.length > 0) {
-      return gateFail('gate-g1', `предупреждения dspec требуют решения: ${exact.warnings.slice(0, 2).map(itemText).join('; ')}`)
-    }
-    const g1 = exact.gates.g1
-    const g1Blockers = Array.isArray(g1?.blockers) ? g1.blockers.filter((item) => item !== null && item !== undefined && item !== '') : []
-    if (g1Blockers.length > 0) return gateFail('gate-g1', `штатный гейт Γ1 не готов: ${g1Blockers.slice(0, 2).map(itemText).join('; ')}`)
-    if (!g1 || typeof g1 !== 'object' || g1.ready !== true) {
-      return gateFail('gate-g1', 'штатный гейт Γ1 не подтвердил готовность к /dspec build')
-    }
-    return { ok: true, code: '', reason: '' }
-  }
-  if (stage === 'review') {
-    const g2 = exact.gates.g2
-    const g2Blockers = Array.isArray(g2?.blockers) ? g2.blockers.filter((item) => item !== null && item !== undefined && item !== '') : []
-    if (g2Blockers.length > 0) return gateFail('gate-g2', `штатный гейт Γ2 не готов: ${g2Blockers.slice(0, 2).map(itemText).join('; ')}`)
-    if (!g2 || typeof g2 !== 'object' || g2.ready !== true) {
-      return gateFail('gate-g2', 'штатный гейт Γ2 не подтвердил готовность к /dspec accept')
-    }
-    if (g2.reportFresh !== true) return gateFail('gate-g2', 'отчёт проверки отсутствует или устарел')
-    if (g2.allPass !== true) return gateFail('gate-g2', 'не все критерии приёмки имеют статус PASS (есть FAIL или NOT TESTED)')
-    return { ok: true, code: '', reason: '' }
-  }
-  return { ok: true, code: '', reason: '' }
 }
 
 /**
@@ -241,11 +242,24 @@ export function autoApplyRequest(state, request, sessionId, selected) {
     generation: Number.isInteger(state.generation) ? state.generation : 0,
     pendingAction: state.pendingAction ?? null,
     pausedReason: state.pausedReason ?? '',
+    stopReason: state.stopReason ?? '',
     queue: [...(state.queue ?? [])],
     runs: { ...(state.runs ?? {}) },
     gates: {
       auto: { build: state.gates?.auto?.build ?? 0, accept: state.gates?.auto?.accept ?? 0 },
       manual: { g1: state.gates?.manual?.g1 ?? 0, g2: state.gates?.manual?.g2 ?? 0 },
+      parks: { g1: state.gates?.parks?.g1 ?? 0, g2: state.gates?.parks?.g2 ?? 0 },
+    },
+    parks: {
+      total: Number(state.parks?.total) || 0,
+      byKind: { ...(state.parks?.byKind ?? {}) },
+      byCode: { ...(state.parks?.byCode ?? {}) },
+    },
+    transport: {
+      total: Number(state.transport?.total) || 0,
+      byFeature: { ...(state.transport?.byFeature ?? {}) },
+      bySession: { ...(state.transport?.bySession ?? {}) },
+      recent: [],
     },
   }
   if (request?.kind === 'manual') {
@@ -253,6 +267,7 @@ export function autoApplyRequest(state, request, sessionId, selected) {
     next.controllerSessionId = null
     next.generation += 1
     next.pausedReason = request.reason ?? 'ручной режим'
+    next.stopReason = 'operator-manual'
     return next
   }
   if (next.mode === 'auto' && next.controllerSessionId && next.controllerSessionId !== sessionId) {
@@ -268,6 +283,7 @@ export function autoApplyRequest(state, request, sessionId, selected) {
   next.mode = 'auto'
   next.controllerSessionId = sessionId
   next.pausedReason = ''
+  next.stopReason = ''
   if (Array.isArray(selected) && selected.length > 0) {
     for (const id of selected) if (!next.queue.includes(id)) next.queue.push(id)
   }
@@ -336,7 +352,7 @@ export class Autopilot {
         const protocol = inspectDspecProtocol(this.service.ctx)
         if (!protocol.ok) {
           if (state.mode === 'auto') {
-            pauseState(state, `dspecProtocol: ${protocol.reason}; автоматические действия остановлены`)
+            pauseState(state, `dspecProtocol: ${protocol.reason}; автоматические действия остановлены`, 'protocol-incompatible')
             state.pendingAction = null
             await writeAutoState(workspace, planDir, plan, state)
           }
@@ -352,6 +368,7 @@ export class Autopilot {
       const statuses = request.kind === 'manual' ? {} : await this.service.statuses(workspace, planId, { planDir })
       const selected = planAutoTargets(plan, statuses, state, request)
       const next = autoApplyRequest(state, request, sessionId, selected)
+      if (request.kind !== 'manual') await clearFailedProjectRefresh(workspace, planDir)
       await writeAutoState(workspace, planDir, plan, next)
       this.service.kickAuto(workspace, planId, { planDir })
       return { state: next, selected, plan }
@@ -373,22 +390,84 @@ export class Autopilot {
     }
   }
 
+  async reconcileManualContinue(workspace, planId, featureId, oldSessionId, newSessionId, options = {}) {
+    if (!newSessionId) return false
+    const planDir = this.planDir(options)
+    return this.withControl(workspace, planId, planDir, async () => {
+      const plan = await loadPlan(workspace, planId, { planDir })
+      const state = await readAutoState(workspace, planDir, plan)
+      const run = state.runs[featureId]
+      if (!run || state.mode !== 'auto') return false
+      if (run.sessionId !== oldSessionId && !['session-unreadable', 'no-session'].includes(run.parkCode)) return false
+      const changed = run.sessionId !== newSessionId || run.state !== 'planning' || Boolean(run.parkCode || run.parkKey)
+      if (!changed) return false
+      run.sessionId = newSessionId
+      clearPark(run, 'planning')
+      run.updatedAt = nowIso()
+      if (options.auto !== true) {
+        await logAuto(workspace, planDir, plan, {
+          featureId,
+          event: 'continue',
+          trigger: 'manual-continue',
+          decision: `фича ${featureId} продолжена в новом чате ${newSessionId}`,
+          rationale: 'привязка сессии к спеке подтверждена dspec; ручная команда оператора',
+        })
+      }
+      await writeAutoState(workspace, planDir, plan, state)
+      return true
+    })
+  }
+
+  async recordTransportRetry(workspace, planId, featureId, sessionId, options = {}) {
+    const planDir = this.planDir(options)
+    const at = Number.isFinite(options.at) ? options.at : Date.now()
+    return this.withControl(workspace, planId, planDir, async () => {
+      const plan = await loadPlan(workspace, planId, { planDir })
+      const state = await readAutoState(workspace, planDir, plan)
+      const windowMs = Number(this.config.transportRetryWindowMs) || 120000
+      const threshold = Math.max(1, Number(this.config.transportRetryThreshold) || 5)
+      const recorded = recordTransportRetry(state.transport, { featureId, sessionId, at })
+      recorded.transport.recent = recorded.transport.recent.filter((stamp) => stamp >= at - windowMs)
+      state.transport = recorded.transport
+      const inWindow = recentTransportCount(state.transport, { now: at, windowMs })
+      let paused = false
+      if (state.mode === 'auto' && inWindow >= threshold) {
+        const reason = `устойчивые DSH TRANSPORT-ретраи: ${inWindow} за ${Math.round(windowMs / 1000)} с (порог ${threshold}); новые сессии не запускаются`
+        pauseState(state, reason, 'transport-unstable')
+        state.pendingAction = null
+        paused = true
+        await logAuto(workspace, planDir, plan, {
+          featureId,
+          event: 'transport-unstable',
+          trigger: 'llm/retry',
+          decision: 'авторежим приостановлен из-за TRANSPORT-ретраев DSH',
+          rationale: reason,
+          sessionId,
+          transportInWindow: inWindow,
+        })
+      }
+      await writeAutoState(workspace, planDir, plan, state)
+      return { changed: true, paused, inWindow, transport: state.transport }
+    })
+  }
+
   async prepareTick(workspace, planId, planDir, options) {
     let plan = await loadPlan(workspace, planId, { planDir })
     let state = await readAutoState(workspace, planDir, plan)
     if (state.mode !== 'auto') return { changed: false, reason: 'manual', state }
     let changed = false
     const nowMs = Date.now()
-    const park = async (featureId, run, reason, code) => {
-      if (!parkRun(run, reason, code)) return false
+    const park = async (featureId, run, reason, code, key = code, info = {}) => {
+      if (!parkRun(run, reason, code, key, info)) return false
       run.updatedAt = nowIso()
       changed = true
-      if (code === 'gate-g1') bumpGate(state, 'manual', 'g1')
-      else if (code === 'gate-g2') bumpGate(state, 'manual', 'g2')
+      bumpPark(state, code, info.kind || 'error')
       await logAuto(workspace, planDir, plan, {
         featureId,
         event: 'park',
         trigger: code,
+        kind: info.kind || '',
+        kinds: info.kinds ?? [],
         decision: `фича ${featureId} припаркована (${code})`,
         rationale: reason,
       })
@@ -398,7 +477,7 @@ export class Autopilot {
     const protocol = inspectDspecProtocol(this.service.ctx)
     if (!protocol.ok) {
       const reason = `dspecProtocol: ${protocol.reason}; автоматические действия остановлены`
-      pauseState(state, reason)
+      pauseState(state, reason, 'protocol-incompatible')
       state.pendingAction = null
       await logAuto(workspace, planDir, plan, {
         event: 'protocol-manual',
@@ -435,6 +514,13 @@ export class Autopilot {
           clearPark(run, run.state)
           run.updatedAt = nowIso()
         } else {
+          if (pending.refreshKey) {
+            await finishProjectRefresh(workspace, planDir, pending.refreshKey, 'failed', {
+              featureId: pending.featureId,
+              actionId: pending.id,
+              error: 'pending-unknown',
+            })
+          }
           failRun(run, 'не удалось подтвердить результат незавершённой команды после сбоя; проверьте спеку и повторите /dplan auto', 'pending-unknown')
           await logAuto(workspace, planDir, plan, {
             featureId: pending.featureId,
@@ -456,7 +542,7 @@ export class Autopilot {
       const reason = !approvalIsCurrent(plan)
         ? 'одобрение плана устарело после редактирования'
         : `план не готов к авторежиму: ${readiness.errors.slice(0, 3).map((item) => item.message).join('; ')}`
-      pauseState(state, reason)
+      pauseState(state, reason, 'approval-stale')
       state.pendingAction = null
       await writeAutoState(workspace, planDir, plan, state)
       return { changed: true, state, reason: 'paused', action: null }
@@ -485,6 +571,7 @@ export class Autopilot {
         changed = true
       }
       const run = state.runs[feature.id]
+      ensureRunCollections(run)
       if (feature.spec.sessionId && run.sessionId !== feature.spec.sessionId) {
         run.sessionId = feature.spec.sessionId
         changed = true
@@ -496,16 +583,30 @@ export class Autopilot {
         await park(
           feature.id,
           run,
-          `сессия фичи нечитаема: ${session.reason}; ссылка ${feature.spec.sessionId || '—'} сохранена; продолжить в новом чистом чате: /dplan continue ${feature.id}`,
+          `сессия фичи нечитаема: ${session.reason}; ссылка ${feature.spec.sessionId || '—'} сохранена; в новом чате: /dplan, затем /dplan continue ${feature.id}`,
           'session-unreadable',
+          `session-unreadable:${feature.spec.sessionId || ''}`,
+          { kind: 'session', stage: run.parkStage },
         )
         continue
       }
       if (session?.running) {
         runnable = true
         const nextState = statusKey === 'in_progress' ? 'implementing' : 'planning'
-        if (run.state === 'waiting_human' || run.state === 'planning') {
+        if (run.state === 'waiting_human' && run.parkStage) {
+          const runningExact = await this.service.exactDspecStatus(workspace, feature, resolved)
+          if (runningExact && normalizeDspecStage(runningExact.stage) !== run.parkStage) {
+            if (clearPark(run, nextState)) changed = true
+          }
+        }
+        if (run.state === 'planning' || (run.state === 'waiting_human' && run.parkCode.startsWith('stage-'))) {
           if (clearPark(run, nextState)) changed = true
+        }
+        if (run.stageStableSince || run.stageStableKey || run.stageStableTicks) {
+          run.stageStableSince = ''
+          run.stageStableKey = ''
+          run.stageStableTicks = 0
+          changed = true
         }
         continue
       }
@@ -513,16 +614,27 @@ export class Autopilot {
         const reason = session.pendingInput.includes('question')
           ? 'сессия задала вопрос — ответ за человеком или авто-арбитром'
           : `сессия ждёт подтверждения: ${session.pendingInput.join(', ')}`
-        await park(feature.id, run, reason, 'pending-input')
+        await park(feature.id, run, reason, 'pending-input', 'pending-input', { kind: 'question' })
         continue
       }
 
       const exact = await this.service.exactDspecStatus(workspace, feature, resolved)
       if (!exact) {
-        await park(feature.id, run, 'точная стадия dspec недоступна; без неё авторешение небезопасно', 'no-exact-status')
+        await park(feature.id, run, 'точная стадия dspec недоступна; без неё авторешение небезопасно', 'no-exact-status', 'no-exact-status', { kind: 'protocol' })
         continue
       }
       const stage = normalizeDspecStage(exact.stage)
+      if (run.state === 'waiting_human' && run.parkStage && run.parkStage !== stage) {
+        if (clearPark(run, statusKey === 'in_progress' ? 'implementing' : 'planning')) changed = true
+      }
+      if (stage === 'ready' || stage === 'review') {
+        if (run.stageStableSince || run.stageStableKey || run.stageStableTicks) {
+          run.stageStableSince = ''
+          run.stageStableKey = ''
+          run.stageStableTicks = 0
+          changed = true
+        }
+      }
       if (!session) {
         if (stage === 'ready' || stage === 'review') {
           action = {
@@ -535,7 +647,7 @@ export class Autopilot {
           }
           break
         }
-        await park(feature.id, run, `сессия фичи недоступна; для продолжения в новом чистом чате нужен человек: /dplan continue ${feature.id}`, 'no-session')
+        await park(feature.id, run, `сессия фичи недоступна; в новом чате: /dplan, затем /dplan continue ${feature.id}`, 'no-session', 'no-session', { kind: 'session' })
         continue
       }
       const completedAge = run.actionCompletedAt ? nowMs - Date.parse(run.actionCompletedAt) : Infinity
@@ -557,9 +669,88 @@ export class Autopilot {
           })
           continue
         }
-        const problem = exactGateProblem(exact, 'ready')
+        const problem = evaluateGate(exact, 'ready')
         if (!problem.ok) {
-          await park(feature.id, run, `Г1 требует решения человека: ${problem.reason}`, problem.code)
+          await park(feature.id, run, `Г1 требует решения человека: ${problem.reason}`, problem.code, problem.causeKey, {
+            kind: problem.kind, kinds: problem.kinds, stage,
+          })
+          continue
+        }
+        const doneActions = Array.isArray(run.autoActions) ? run.autoActions : []
+        const refreshUsed = actionCount(run, 'refresh') >= 1
+        let safeAction = problem.advisories
+          .map((item) => item.autoAction)
+          .find((item) => item && !refreshUsed && !doneActions.includes(item.id))
+        if (safeAction) {
+          const refreshKey = refreshKeyOf(exact)
+          const actionId = randomUUID()
+          if (refreshKey) {
+            const claim = await claimProjectRefresh(workspace, planDir, refreshKey, actionId)
+            if (!claim.allowed) {
+              if (claim.state === 'ok') {
+                safeAction = null
+              } else {
+                const stopReason = claim.state === 'failed' ? 'refresh-failed' : 'refresh-unknown'
+                const reason = stopReason === 'refresh-failed'
+                  ? 'предыдущий /dspec project refresh для этой версии проекта завершился ошибкой; автоматический повтор запрещён'
+                  : 'есть незавершённый /dspec project refresh для этой версии проекта; результат неизвестен, автоматический повтор запрещён'
+                pauseState(state, reason, stopReason)
+                state.pendingAction = null
+                await logAuto(workspace, planDir, plan, {
+                  featureId: feature.id,
+                  event: stopReason,
+                  trigger: 'project-refresh',
+                  decision: 'авторежим приостановлен из-за состояния project refresh',
+                  rationale: reason,
+                })
+                await writeAutoState(workspace, planDir, plan, state)
+                return { changed: true, state, reason: stopReason, action: null }
+              }
+            }
+            if (safeAction) {
+              action = {
+                id: actionId,
+                kind: 'refresh',
+                featureId: feature.id,
+                command: safeAction.command,
+                autoActionId: safeAction.id,
+                safe: safeAction.safe,
+                refreshKey,
+                fromStage: 'ready',
+                runStateAfter: 'refreshing',
+                generation: state.generation ?? 0,
+                revision: plan.revision,
+                startedAt: nowIso(),
+              }
+              break
+            }
+          } else {
+          action = {
+            id: actionId,
+            kind: 'refresh',
+            featureId: feature.id,
+            command: safeAction.command,
+            autoActionId: safeAction.id,
+            safe: safeAction.safe,
+            fromStage: 'ready',
+            runStateAfter: 'refreshing',
+            generation: state.generation ?? 0,
+            revision: plan.revision,
+            startedAt: nowIso(),
+          }
+          break
+          }
+        }
+        if (actionCount(run, 'build') >= 1) {
+          failRun(run, 'лимит auto-действий исчерпан: /dspec build уже отправлялся для этой фичи; проверьте спеку и повторите /dplan auto', 'action-limit')
+          changed = true
+          await logAuto(workspace, planDir, plan, {
+            featureId: feature.id,
+            event: 'action-limit',
+            trigger: 'build',
+            decision: 'повторный /dspec build не отправлен',
+            rationale: 'на одну активацию auto разрешён один build',
+          })
           continue
         }
         action = {
@@ -593,9 +784,23 @@ export class Autopilot {
           })
           continue
         }
-        const problem = exactGateProblem(exact, 'review')
+        const problem = evaluateGate(exact, 'review')
         if (!problem.ok) {
-          await park(feature.id, run, `Г2 требует решения человека: ${problem.reason}`, problem.code)
+          await park(feature.id, run, `Г2 требует решения человека: ${problem.reason}`, problem.code, problem.causeKey, {
+            kind: problem.kind, kinds: problem.kinds, stage,
+          })
+          continue
+        }
+        if (actionCount(run, 'accept') >= 1) {
+          failRun(run, 'лимит auto-действий исчерпан: /dspec accept уже отправлялся для этой фичи; проверьте спеку и повторите /dplan auto', 'action-limit')
+          changed = true
+          await logAuto(workspace, planDir, plan, {
+            featureId: feature.id,
+            event: 'action-limit',
+            trigger: 'accept',
+            decision: 'повторный /dspec accept не отправлен',
+            rationale: 'на одну активацию auto разрешён один accept',
+          })
           continue
         }
         action = {
@@ -612,17 +817,45 @@ export class Autopilot {
         break
       }
 
+      if (stage === 'draft' || stage === 'working') {
+        if (run.stageStableKey !== stage) {
+          run.stageStableKey = stage
+          run.stageStableSince = nowIso()
+          run.stageStableTicks = 1
+          changed = true
+          runnable = true
+          continue
+        }
+        const stableAge = nowMs - Date.parse(run.stageStableSince)
+        if ((run.stageStableTicks ?? 0) < 2) {
+          run.stageStableTicks = 2
+          changed = true
+          runnable = true
+          continue
+        }
+        if (!Number.isFinite(stableAge) || stableAge < (this.config.stageParkGraceMs ?? PENDING_TIMEOUT_MS)) {
+          runnable = true
+          continue
+        }
+        if (run.state !== 'waiting_human') {
+          const reason = stage === 'draft'
+            ? 'планирование dspec не готово к Г1 после стабильного ожидания — нужен человек или продолжение планирования'
+            : `стадия ${stage} стабильно требует ручного решения`
+          await park(feature.id, run, reason, `stage-${stage}`, `stage-${stage}`, { kind: 'stage', stage })
+        }
+        runnable = true
+        continue
+      }
+
       if (run.state !== 'waiting_human') {
-        const reason = stage === 'draft'
-          ? 'планирование dspec не готово к Г1 — нужен человек или продолжение планирования'
-          : `стадия ${stage} требует ручного решения`
-        await park(feature.id, run, reason, `stage-${stage}`)
+        await park(feature.id, run, `стадия ${stage} требует ручного решения`, `stage-${stage}`, `stage-${stage}`, { kind: 'stage', stage })
       }
     }
 
     if (!action) {
-      const activeRuns = Object.values(state.runs).some(isActiveRun)
-      if (!activeRuns && !runnable && state.queue.length > 0) {
+      const activeRuns = Object.values(state.runs).filter(isActiveRun).length
+      const limit = this.config.maxParallelFeatures === 2 ? 2 : 1
+      if (activeRuns < limit && state.queue.length > 0) {
         for (let index = 0; index < state.queue.length; index += 1) {
           const featureId = state.queue[index]
           const feature = plan.features.find((item) => item.id === featureId)
@@ -660,6 +893,7 @@ export class Autopilot {
         state.autoReturn = false
         state.generation = (state.generation ?? 0) + 1
         state.pausedReason = ''
+        state.stopReason = 'all-dspec-features-done'
         changed = true
       }
     }
@@ -676,12 +910,12 @@ export class Autopilot {
       const protocol = inspectDspecProtocol(this.service.ctx)
       if (!protocol.ok) {
         if (state.mode === 'auto') {
-          pauseState(state, `dspecProtocol: ${protocol.reason}; автоматические действия остановлены`)
+          pauseState(state, `dspecProtocol: ${protocol.reason}; автоматические действия остановлены`, 'protocol-incompatible')
         }
         state.pendingAction = null
         const run = state.runs[action.featureId]
           ?? { ...emptyRun(), state: 'planning', sessionId: current.features.find((item) => item.id === action.featureId)?.spec?.sessionId ?? '' }
-        parkRun(run, `dspecProtocol: ${protocol.reason}; команда не отправлена`, 'protocol-manual')
+        parkWithMetrics(state, run, `dspecProtocol: ${protocol.reason}; команда не отправлена`, 'protocol-manual', 'protocol-manual', { kind: 'protocol' })
         run.updatedAt = nowIso()
         state.runs[action.featureId] = run
         await logAuto(workspace, planDir, current, {
@@ -698,12 +932,40 @@ export class Autopilot {
         && state.pendingAction?.id === action.id
         && approvalIsCurrent(current)
         && current.revision === action.revision
-      return valid ? 'valid' : 'invalid'
+      if (!valid) return 'invalid'
+      const kind = actionKindOf(action)
+      if (kind) {
+        const feature = current.features.find((item) => item.id === action.featureId)
+        const run = state.runs[action.featureId]
+          ?? { ...emptyRun(), state: 'planning', sessionId: feature?.spec?.sessionId ?? '' }
+        ensureRunCollections(run)
+        if (actionCount(run, kind) >= 1) return 'limit'
+        run.actionCounts[kind] = 1
+        state.runs[action.featureId] = run
+        await writeAutoState(workspace, planDir, current, state)
+      }
+      return 'valid'
     })
     if (preflight === 'manual') {
+      if (action.refreshKey) await releaseProjectRefreshClaim(workspace, planDir, action.refreshKey, action.id)
       return { changed: true, reason: 'protocol-manual', action: null }
     }
+    if (preflight === 'limit') {
+      if (action.refreshKey) await releaseProjectRefreshClaim(workspace, planDir, action.refreshKey, action.id)
+      await this.withControl(workspace, planId, planDir, async () => {
+        const current = await loadPlan(workspace, planId, { planDir })
+        const state = await readAutoState(workspace, planDir, current)
+        if (state.pendingAction?.id === action.id) state.pendingAction = null
+        const run = state.runs[action.featureId]
+          ?? { ...emptyRun(), state: 'planning', sessionId: current.features.find((item) => item.id === action.featureId)?.spec?.sessionId ?? '' }
+        failRun(run, 'лимит auto-действий исчерпан до отправки; проверьте спеку и повторите /dplan auto', 'action-limit')
+        state.runs[action.featureId] = run
+        await writeAutoState(workspace, planDir, current, state)
+      })
+      return { changed: true, reason: 'action-limit', action: null }
+    }
     if (preflight !== 'valid') {
+      if (action.refreshKey) await releaseProjectRefreshClaim(workspace, planDir, action.refreshKey, action.id)
       await this.withControl(workspace, planId, planDir, async () => {
         const current = await loadPlan(workspace, planId, { planDir })
         const state = await readAutoState(workspace, planDir, current)
@@ -711,10 +973,10 @@ export class Autopilot {
           state.pendingAction = null
           const protocol = inspectDspecProtocol(this.service.ctx)
           if (!protocol.ok && state.mode === 'auto') {
-            pauseState(state, `dspecProtocol: ${protocol.reason}; автоматические действия остановлены`)
+            pauseState(state, `dspecProtocol: ${protocol.reason}; автоматические действия остановлены`, 'protocol-incompatible')
             const run = state.runs[action.featureId]
               ?? { ...emptyRun(), state: 'planning', sessionId: current.features.find((item) => item.id === action.featureId)?.spec?.sessionId ?? '' }
-            parkRun(run, `dspecProtocol: ${protocol.reason}; команда не отправлена`, 'protocol-manual')
+            parkWithMetrics(state, run, `dspecProtocol: ${protocol.reason}; команда не отправлена`, 'protocol-manual', 'protocol-manual', { kind: 'protocol' })
             run.updatedAt = nowIso()
             state.runs[action.featureId] = run
             await logAuto(workspace, planDir, current, {
@@ -747,8 +1009,8 @@ export class Autopilot {
         state.runs[action.featureId] = run
         const protocol = inspectDspecProtocol(this.service.ctx)
         if (state.mode === 'auto' && !protocol.ok) {
-          pauseState(state, `dspecProtocol: ${protocol.reason}; результат команды не применён автоматически`)
-          parkRun(run, `dspecProtocol: ${protocol.reason}; проверьте результат запуска`, 'protocol-manual')
+          pauseState(state, `dspecProtocol: ${protocol.reason}; результат команды не применён автоматически`, 'protocol-incompatible')
+          parkWithMetrics(state, run, `dspecProtocol: ${protocol.reason}; проверьте результат запуска`, 'protocol-manual', 'protocol-manual', { kind: 'protocol' })
           run.updatedAt = nowIso()
           await logAuto(workspace, planDir, current, {
             featureId: action.featureId,
@@ -803,8 +1065,8 @@ export class Autopilot {
         state.runs[action.featureId] = run
         const protocol = inspectDspecProtocol(this.service.ctx)
         if (state.mode === 'auto' && !protocol.ok) {
-          pauseState(state, `dspecProtocol: ${protocol.reason}; результат продолжения не применён автоматически`)
-          parkRun(run, `dspecProtocol: ${protocol.reason}; проверьте привязку чата`, 'protocol-manual')
+          pauseState(state, `dspecProtocol: ${protocol.reason}; результат продолжения не применён автоматически`, 'protocol-incompatible')
+          parkWithMetrics(state, run, `dspecProtocol: ${protocol.reason}; проверьте привязку чата`, 'protocol-manual', 'protocol-manual', { kind: 'protocol' })
           run.updatedAt = nowIso()
           await logAuto(workspace, planDir, current, {
             featureId: action.featureId,
@@ -823,14 +1085,24 @@ export class Autopilot {
           run.parkCode = 'mode-changed'
           run.updatedAt = nowIso()
         } else if (!currentApproval) {
-          pauseState(state, 'одобрение плана устарело во время продолжения')
-          parkRun(run, 'одобрение плана изменилось во время авто-действия; проверьте результат', 'approval-changed')
+          pauseState(state, 'одобрение плана устарело во время продолжения', 'approval-stale')
+          parkWithMetrics(state, run, 'одобрение плана изменилось во время авто-действия; проверьте результат', 'approval-changed', 'approval-changed', { kind: 'error' })
           run.updatedAt = nowIso()
         } else if (result.ok) {
           run.sessionId = result.sessionId ?? feature?.spec?.sessionId ?? run.sessionId
           clearPark(run, 'planning')
           run.actionCompletedAt = ''
+          run.attempts = (run.attempts ?? 0) + 1
           run.updatedAt = nowIso()
+          await logAuto(workspace, planDir, current, {
+            featureId: action.featureId,
+            event: 'continue',
+            trigger: 'auto-continue',
+            actionId: action.id,
+            attempt: run.attempts,
+            decision: `фича ${action.featureId} продолжена в чистом чате ${run.sessionId}`,
+            rationale: 'сессия была недоступна, привязка подтверждена dspec',
+          })
         } else {
           failRun(run, `не удалось продолжить спеку в новом чате: ${result.text}`, 'continue-failed')
           run.updatedAt = nowIso()
@@ -841,6 +1113,53 @@ export class Autopilot {
     }
 
     const feature = plan.features.find((item) => item.id === action.featureId)
+    if (action.kind === 'refresh') {
+      const result = feature
+        ? await this.service.runSafeAutoAction(workspace, feature, { id: action.autoActionId, command: action.command, safe: action.safe }, { signal: new AbortController().signal })
+        : { ok: false, text: 'фича исчезла из плана до выполнения autoAction' }
+      return this.withControl(workspace, planId, planDir, async () => {
+        const current = await loadPlan(workspace, planId, { planDir })
+        const state = await readAutoState(workspace, planDir, current)
+        if (state.pendingAction?.id !== action.id) return { changed: false, state, reason: 'pending-action-replaced' }
+        state.pendingAction = null
+        const run = state.runs[action.featureId]
+          ?? { ...emptyRun(), state: 'planning', sessionId: feature?.spec?.sessionId ?? '' }
+        state.runs[action.featureId] = run
+        ensureRunCollections(run)
+        run.autoActions = [...new Set([...(run.autoActions ?? []), action.autoActionId])]
+        run.attempts = (run.attempts ?? 0) + 1
+        if (action.refreshKey) {
+          await finishProjectRefresh(workspace, planDir, action.refreshKey, result.ok ? 'ok' : 'failed', {
+            featureId: action.featureId,
+            actionId: action.id,
+            error: result.ok ? undefined : String(result.text ?? 'refresh failed'),
+          })
+        }
+        if (result.ok) {
+          clearPark(run, action.runStateAfter)
+        } else {
+          failRun(run, `не удалось выполнить ${action.command}: ${result.text || 'ошибка'}`, 'refresh-failed')
+          if (state.mode === 'auto') {
+            pauseState(state, `project refresh завершился ошибкой: ${result.text || 'ошибка'}`, 'refresh-failed')
+            state.pendingAction = null
+          }
+        }
+        run.updatedAt = nowIso()
+        await logAuto(workspace, planDir, current, {
+          featureId: action.featureId,
+          event: result.ok ? 'auto-action' : 'auto-action-failed',
+          trigger: 'advisory-warning',
+          actionId: action.id,
+          attempt: run.attempts,
+          decision: result.ok
+            ? `выполнено безопасное действие advisory-warning: ${action.command}`
+            : `безопасное действие advisory-warning не выполнено: ${action.command}`,
+          rationale: result.ok ? 'dspec разрешил только project-refresh с safe=true' : (result.text || 'ошибка выполнения autoAction'),
+        })
+        await writeAutoState(workspace, planDir, current, state)
+        return { changed: true, state, result, reason: result.ok ? 'auto-action' : 'refresh-failed' }
+      })
+    }
     const result = feature
       ? await this.service.runFeatureCommand(workspace, feature, action.command, { signal: new AbortController().signal })
       : { ok: false, text: 'фича исчезла из плана до выполнения команды' }
@@ -854,8 +1173,8 @@ export class Autopilot {
       state.runs[action.featureId] = run
       const protocol = inspectDspecProtocol(this.service.ctx)
       if (state.mode === 'auto' && !protocol.ok) {
-        pauseState(state, `dspecProtocol: ${protocol.reason}; результат команды не применён автоматически`)
-        parkRun(run, `dspecProtocol: ${protocol.reason}; проверьте результат команды`, 'protocol-manual')
+        pauseState(state, `dspecProtocol: ${protocol.reason}; результат команды не применён автоматически`, 'protocol-incompatible')
+        parkWithMetrics(state, run, `dspecProtocol: ${protocol.reason}; проверьте результат команды`, 'protocol-manual', 'protocol-manual', { kind: 'protocol' })
         run.updatedAt = nowIso()
         await logAuto(workspace, planDir, current, {
           featureId: action.featureId,
@@ -874,18 +1193,21 @@ export class Autopilot {
         run.parkCode = 'mode-changed'
         run.updatedAt = nowIso()
       } else if (!currentApproval) {
-        pauseState(state, 'одобрение плана устарело во время выполнения команды')
-        parkRun(run, 'одобрение плана изменилось во время авто-действия; проверьте результат', 'approval-changed')
+        pauseState(state, 'одобрение плана устарело во время выполнения команды', 'approval-stale')
+        parkWithMetrics(state, run, 'одобрение плана изменилось во время авто-действия; проверьте результат', 'approval-changed', 'approval-changed', { kind: 'error' })
         run.updatedAt = nowIso()
       } else if (result.ok) {
         const event = action.command === '/dspec build' ? 'build' : 'accept'
         clearPark(run, action.runStateAfter)
         run.actionCompletedAt = nowIso()
+        run.attempts = (run.attempts ?? 0) + 1
         run.updatedAt = nowIso()
         bumpGate(state, 'auto', event)
         await logAuto(workspace, planDir, current, {
-          featureId: action.featureId,
-          event,
+            featureId: action.featureId,
+            event,
+            actionId: action.id,
+            attempt: run.attempts,
           trigger: action.fromStage === 'ready' ? 'Г1' : 'Г2',
           decision: action.command === '/dspec build' ? 'запущен /dspec build' : 'выполнен /dspec accept',
           rationale: 'структурированный статус dspec чист, блокировок и вопросов нет',

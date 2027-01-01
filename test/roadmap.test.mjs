@@ -137,15 +137,25 @@ test('size плана валидируется, меняется через meta
   assert.equal(plain.size, 'auto')
 })
 
-test('валидатор предупреждает о превышении бюджета фич и о сквозной фиче без собственных AC', async (t) => {
+test('валидатор блокирует превышение бюджета фич, но large остаётся явным выбором', async (t) => {
   const ws = await workspace(t)
   await createPlan(ws, { title: 'MVP', size: 'small' })
   let plan
   for (let index = 1; index <= 5; index += 1) {
     plan = await upsertFeature(ws, '001', fullFeature({ title: `Фича ${index}` }))
   }
-  const bySize = planReadiness(plan).warnings.filter((item) => item.code === 'plan-budget-size')
+  const bySize = planReadiness(plan).errors.filter((item) => item.code === 'plan-budget-size')
   assert.equal(bySize.length, 1)
+
+  const medium = await workspace(t)
+  await createPlan(medium, { title: 'Spend', size: 'medium' })
+  let mediumPlan
+  for (let index = 1; index <= 5; index += 1) {
+    mediumPlan = await upsertFeature(medium, '001', fullFeature({ title: `Сценарий ${index}` }))
+  }
+  assert.equal(planReadiness(mediumPlan).errors.some((item) => item.code === 'plan-budget-size'), true)
+  const largePlan = await updatePlanMeta(medium, '001', { size: 'large' })
+  assert.equal(planReadiness(largePlan).errors.some((item) => item.code === 'plan-budget-size'), false)
 
   const ws2 = await workspace(t)
   await createPlan(ws2, { title: 'MVP' })

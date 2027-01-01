@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
@@ -14,6 +14,7 @@ import {
   planDirOf,
   planRootOf,
   readAutoState,
+  writeAutoState,
   readDecisions,
   readEditorLock,
   readSessionBinding,
@@ -46,14 +47,20 @@ import {
   hasDspecSessionPointer,
   isDirectory,
   markerFeatureIds,
+  normalizeDspecStage,
   readSessionPointer,
   specIdFromDir,
   statusesForPlan,
   specsRootOf,
 } from './dspec.js'
 import { inspectDspecProtocol } from './dspec-protocol.js'
-import { Autopilot, recommendNext } from './autopilot.js'
+import { Autopilot, evaluateGate, recommendNext } from './autopilot.js'
 import { ORCHESTRATION_POLICY, PLANNING_POLICY, planningGuardReason } from './planning.js'
+import { PLAN_REVISION_BUDGET, planBudget } from './plan-budget.js'
+import { operatorActionFor, operatorActionForStop, parkKindOf } from './gate-policy.js'
+import { isTransportRetry, parseDspecGateCommand } from './auto-telemetry.js'
+import { projectRefreshState, refreshKeyOf } from './project-refresh.js'
+export { operatorActionFor, parkKindOf }
 import { nowIso, readJson, readJsonStrict, relativeInside, safePart, writeJsonAtomic } from './util.js'
 import { withFileLock, withLock } from './lock.js'
 
@@ -61,7 +68,11 @@ function resultInfo(result) {
   const value = result?.result ?? result
   const kind = value?.kind ?? result?.kind
   const text = value?.text ?? result?.text ?? ''
-  return { kind, text: String(text) }
+  return { kind, text: String(text), binding: value?.binding ?? result?.binding ?? null }
+}
+
+function planDigest(plan) {
+  return createHash('sha256').update(JSON.stringify(plan)).digest('hex')
 }
 
 function protocolManualText(protocol) {
@@ -109,40 +120,6 @@ export function workspaceDirectory(registry, workspace) {
   return ''
 }
 
-export function operatorActionFor(run, featureId = '') {
-  const id = featureId || '???'
-  switch (run?.parkCode) {
-    case 'pending-input':
-      return `ответьте на вопрос в сессии фичи ${id} или продолжите: /dplan continue ${id}`
-    case 'no-session':
-    case 'session-unreadable':
-      return `продолжите в новом чистом чате: /dplan continue ${id}`
-    case 'gate-g1':
-      return `устраните замечания dspec и выполните /dspec build в сессии фичи ${id}`
-    case 'gate-g2':
-      return `устраните замечания dspec и выполните /dspec accept в сессии фичи ${id}`
-    case 'gate-capability':
-      return 'обновите dspec с поддержкой structured-gates или пройдите гейт вручную'
-    case 'gate-protocol':
-    case 'no-exact-status':
-      return 'проверьте совместимость dspec и повторите /dplan auto'
-    case 'protocol-manual':
-      return 'проверьте совместимость dspecProtocol; автоостановленные действия выполните вручную'
-    case 'approval-changed':
-    case 'mode-changed':
-      return 'проверьте одобрение плана и повторите /dplan auto'
-    case 'start-failed':
-    case 'command-failed':
-    case 'continue-failed':
-    case 'stalled-build':
-    case 'stalled-accept':
-    case 'pending-unknown':
-      return 'проверьте спеку и повторите /dplan auto'
-    default:
-      return run?.parkedReason || 'нужно решение человека'
-  }
-}
-
 function workspaceIdForDirectory(registry, directory) {
   if (typeof registry?.list !== 'function') return undefined
   const target = path.resolve(directory)
@@ -159,7 +136,13 @@ export class DplanService {
     this.config = {
       planDir: config.planDir ?? 'docs/plan',
       specsDir: config.specsDir ?? 'context/spec',
-      autoIntervalMs: config.autoIntervalMs ?? 10000,
+      autoIntervalMs: config.autoIntervalMs ?? 30000,
+      maxParallelFeatures: config.maxParallelFeatures === 2 ? 2 : 1,
+      transportRetryThreshold: Math.max(1, Number(config.transportRetryThreshold) || 5),
+      transportRetryWindowMs: Math.max(1000, Number(config.transportRetryWindowMs) || 120000),
+      stageParkGraceMs: config.stageParkGraceMs === undefined ? 60000 : Math.max(0, Number(config.stageParkGraceMs) || 0),
+      continueConfirmTimeoutMs: config.continueConfirmTimeoutMs ?? 2000,
+      continueConfirmIntervalMs: config.continueConfirmIntervalMs ?? 100,
       ...config,
     }
     this.planningSessions = new Map()
@@ -167,6 +150,9 @@ export class DplanService {
     this.autoTargets = new Map()
     this.timers = new Map()
     this.autoInterval = null
+    this.autoCommandInFlight = new Map()
+    this.commandOrigins = new Map()
+    this.manualCommandsCounted = new Set()
     this.autopilot = new Autopilot(this, this.config)
   }
 
@@ -212,6 +198,8 @@ export class DplanService {
     if (!this.ctx?.commands || typeof this.ctx.commands.execute !== 'function') {
       return { ok: false, text: 'commands.execute недоступен' }
     }
+    const key = this.commandKey(sessionIdOf(agent), line)
+    this.autoCommandInFlight.set(key, (this.autoCommandInFlight.get(key) ?? 0) + 1)
     try {
       const result = await this.ctx.commands.execute(
         agent,
@@ -220,10 +208,18 @@ export class DplanService {
         signal ?? new AbortController().signal,
       )
       const info = resultInfo(result)
-      return { ok: info.kind !== 'error', text: info.text || (info.kind === 'error' ? 'ошибка команды' : '') }
+      return { ok: info.kind !== 'error', text: info.text || (info.kind === 'error' ? 'ошибка команды' : ''), binding: info.binding }
     } catch (error) {
       return { ok: false, text: error?.message ?? String(error) }
+    } finally {
+      const left = (this.autoCommandInFlight.get(key) ?? 1) - 1
+      if (left > 0) this.autoCommandInFlight.set(key, left)
+      else this.autoCommandInFlight.delete(key)
     }
+  }
+
+  commandKey(sessionId, line) {
+    return `${sessionId}\u0000dspec\u0000${String(line ?? '').replace(/^\/dspec\s+/u, '').trim()}`
   }
 
   async readBoundPlan(workspace, sessionId, options = {}) {
@@ -268,7 +264,12 @@ export class DplanService {
       throw error
     }
     this.planningSessions.set(sessionId, { workspace, planId: plan.id, planDir })
-    this.planningProgress.set(sessionId, { mutationsSinceRequirement: 0, lastValidatedRevision: null })
+    this.planningProgress.set(sessionId, {
+      mutationsSinceRequirement: 0,
+      contentEdits: 0,
+      lastValidatedRevision: null,
+      lastValidatedDigest: '',
+    })
     const marker = managedMarkerPath(workspace, planDir, sessionId)
     await mkdir(path.dirname(marker), { recursive: true })
     await writeJsonAtomic(marker, { sessionId, planId: plan.id, workspace, planDir, startedAt: nowIso() })
@@ -604,11 +605,27 @@ export class DplanService {
     const lines = [
       `План ${info.plan.id}-${info.plan.slug} — ${info.plan.title}`,
       `Одобрение: ${approvalIsCurrent(info.plan) ? `ревизия ${info.plan.approvedRevision}` : 'не одобрено или устарело'} (текущая ревизия ${info.plan.revision})`,
-      `Режим: ${auto.mode === 'auto' ? 'авто' : 'ручной'} · очередь: ${auto.queue.length} · ждут человека: ${Object.values(auto.runs).filter((r) => r?.state === 'waiting_human').length} · ошибок: ${Object.values(auto.runs).filter((r) => r?.state === 'error').length}${auto.pausedReason ? ` · пауза: ${auto.pausedReason}` : ''}`,
-      `Гейты: авто — build ${auto.gates?.auto?.build ?? 0}, accept ${auto.gates?.auto?.accept ?? 0}; ручные — Γ1 ${auto.gates?.manual?.g1 ?? 0}, Γ2 ${auto.gates?.manual?.g2 ?? 0}`,
+      `Режим: ${auto.mode === 'auto' ? 'авто' : 'ручной'} · очередь: ${auto.queue.length} · ждут человека: ${Object.values(auto.runs).filter((r) => r?.state === 'waiting_human').length} · ошибок: ${Object.values(auto.runs).filter((r) => r?.state === 'error').length}${auto.stopReason ? ` · остановка: ${auto.stopReason}` : ''}${auto.pausedReason ? ` · причина: ${auto.pausedReason}` : ''}`,
+      `Гейты: авто — build ${auto.gates?.auto?.build ?? 0}, accept ${auto.gates?.auto?.accept ?? 0}`,
+      `Ручные команды: Γ1 ${auto.gates?.manual?.g1 ?? 0}, Γ2 ${auto.gates?.manual?.g2 ?? 0}`,
+      `Парковки: всего ${auto.parks?.total ?? 0}; Γ1 ${auto.gates?.parks?.g1 ?? 0}, Γ2 ${auto.gates?.parks?.g2 ?? 0}${Object.keys(auto.parks?.byKind ?? {}).length > 0 ? `; по видам: ${Object.entries(auto.parks.byKind).map(([kind, count]) => `${kind} ${count}`).join(', ')}` : ''}`,
+      `DSH TRANSPORT-ретраи: ${auto.transport?.total ?? 0} (это не plugin-retry dspec)`,
+      `Параллельность: ${this.config.maxParallelFeatures} (${this.config.maxParallelFeatures === 2 ? 'speed-first' : 'cost-first'})`,
       `Прогресс: ${info.progress.done}/${info.progress.total}${info.progress.percent === null ? '' : ` (${info.progress.percent}%)`}`,
       '',
     ]
+    const advisories = []
+    for (const feature of info.plan.features) {
+      const raw = info.statuses[feature.id]?.raw
+      if (!raw) continue
+      const exact = raw
+      const key = refreshKeyOf(exact)
+      const handled = key ? (await projectRefreshState(workspace, info.planDir, key))?.state === 'ok' : false
+      for (const item of evaluateGate(exact, normalizeDspecStage(exact.stage)).advisories) {
+        advisories.push(`- ${feature.id}: ${item.message}${item.code ? ` [${item.code}]` : ''} — не блокирует${handled ? '; refresh уже выполнен для этой версии проекта' : `; при необходимости: ${item.action || '/dspec project refresh'}`}`)
+      }
+    }
+    if (advisories.length > 0) lines.push('', 'Advisory-предупреждения (не требуют остановки auto):', ...advisories)
     for (const stage of [...info.plan.stages].sort((a, b) => a.order - b.order)) {
       lines.push(`## ${stage.title}`)
       const features = info.plan.features.filter((f) => f.stageId === stage.id).sort((a, b) => a.order - b.order)
@@ -632,11 +649,15 @@ export class DplanService {
     if (waiting.length > 0) {
       lines.push('', 'Ожидают человека или требуют внимания:')
       for (const [id, run] of waiting) {
-        lines.push(`- ${id} [${run.state}${run.parkCode ? `/${run.parkCode}` : ''}]: ${run.parkedReason || 'нужно решение'}`)
+        lines.push(`- ${id} [${run.state}${run.parkCode ? `/${run.parkCode}` : ''}${parkKindOf(run) ? `, ${parkKindOf(run)}` : ''}]: ${run.parkedReason || 'нужно решение'}`)
         lines.push(`  Требуется: ${operatorActionFor(run, id)}`)
       }
     }
     if (auto.queue.length > 0) lines.push('', `Очередь новых запусков: ${auto.queue.join(', ')}`)
+    if (auto.stopReason) {
+      const action = operatorActionForStop(auto.stopReason)
+      if (action) lines.push('', `Остановка: ${auto.stopReason}${auto.pausedReason ? ` — ${auto.pausedReason}` : ''}`, `Требуется: ${action}`)
+    }
     return lines.join('\n')
   }
 
@@ -663,6 +684,30 @@ export class DplanService {
   async resolvePlanForSession(workspace, sessionId, options = {}) {
     const planDir = options.planDir ?? this.config.planDir
     return this.readBoundPlan(workspace, sessionId, { planDir })
+  }
+
+  async resolvePlanForContinue(workspace, featureRef, options = {}) {
+    const planDir = options.planDir ?? this.config.planDir
+    const plans = await listPlans(workspace, { planDir })
+    const matches = []
+    for (const entry of plans) {
+      if (entry.error) continue
+      try {
+        const plan = await loadPlan(workspace, entry.id, { planDir })
+        matches.push({ plan, feature: resolveFeature(plan, featureRef) })
+      } catch {
+        // Another plan may still contain this feature ID.
+      }
+    }
+    if (matches.length === 0) return { ok: false, text: `Фича ${featureRef} не найдена ни в одном плане workspace.` }
+    if (matches.length > 1) {
+      return {
+        ok: false,
+        text: `Фича ${featureRef} неоднозначна: ${matches.map((item) => `${item.plan.id}-${item.plan.slug}`).join(', ')}. Сначала /dplan switch <PPP|slug>.`,
+      }
+    }
+    const plan = matches[0].plan
+    return { ok: true, plan }
   }
 
   async startNext(workspace, planId, options = {}) {
@@ -826,6 +871,18 @@ export class DplanService {
     return path.resolve(root, String(pointer.spec)) === path.resolve(workspace, specDir)
   }
 
+  async waitForSessionSpec(workspace, sessionId, specDir) {
+    const timeout = Math.max(0, Number(this.config.continueConfirmTimeoutMs) || 0)
+    const interval = Math.max(10, Number(this.config.continueConfirmIntervalMs) || 100)
+    const deadline = Date.now() + timeout
+    while (true) {
+      const pointer = await readSessionPointer(workspace, sessionId)
+      if (this.pointerTargetsSpec(workspace, pointer, specDir)) return pointer
+      if (Date.now() >= deadline) return pointer
+      await new Promise((resolve) => setTimeout(resolve, Math.min(interval, Math.max(1, deadline - Date.now()))))
+    }
+  }
+
   async ensureDspecAgent(workspace, sessionId) {
     const ctx = this.ctx
     if (!ctx?.sessionController || !ctx?.commands || !ctx?.agents) {
@@ -900,11 +957,12 @@ export class DplanService {
     }
     const specId = specIdFromDir(feature.spec.dir)
     const line = composeDspecContinueCommand(specId)
+    const oldSessionId = feature.spec.sessionId ?? ''
     const launchesFile = path.join(planDirOf(workspace, planDir, plan), '.dplan', 'launches.json')
     const launches = await readJsonStrict(launchesFile, {})
     let launch = launches[feature.id]
     const sameOperation = launch?.kind === 'continue'
-      && ['created', 'dispatching'].includes(launch.state)
+      && ['created', 'dispatching', 'unconfirmed', 'failed'].includes(launch.state)
       && launch.specDir === feature.spec.dir
       && launch.specId === specId
       && launch.fromSessionId === feature.spec.sessionId
@@ -923,6 +981,7 @@ export class DplanService {
           launch.linkedAt = nowIso()
           launches[feature.id] = launch
           await writeJsonAtomic(launchesFile, launches)
+          await this.autopilot.reconcileManualContinue(workspace, plan.id, feature.id, oldSessionId, launch.sessionId, { planDir, auto: options.auto === true })
           return {
             ok: true,
             already: true,
@@ -955,6 +1014,8 @@ export class DplanService {
     let commandError = ''
     let protocolFailure = null
     let dirtySession = false
+    let confirmationMissing = false
+    let bindingConfirmed = false
     if (!this.pointerTargetsSpec(workspace, pointer, feature.spec.dir)) {
       if (pointer?.spec) {
         return { ok: false, text: `Сессия ${sessionId} уже привязана к другой спеке; новый чат не создан.` }
@@ -987,6 +1048,17 @@ export class DplanService {
           options.signal ?? new AbortController().signal,
         )
         if (!result.ok) commandError = result.text || 'команда /dspec continue вернула ошибку'
+        else {
+          const binding = result.binding
+          bindingConfirmed = Boolean(binding
+            && binding.bound === true
+            && binding.sessionId === sessionId
+            && (binding.specId === feature.spec.dir
+              || binding.specDir === feature.spec.dir
+              || binding.specId === specId))
+          pointer = await this.waitForSessionSpec(workspace, sessionId, feature.spec.dir)
+          if (!this.pointerTargetsSpec(workspace, pointer, feature.spec.dir)) confirmationMissing = true
+        }
       }
       try {
         if (typeof this.ctx.agents.withoutInitiator === 'function') await this.ctx.agents.withoutInitiator(run)
@@ -1015,6 +1087,7 @@ export class DplanService {
         launches[feature.id] = launch
         await writeJsonAtomic(launchesFile, launches)
         feature = plan.features.find((item) => item.id === feature.id) ?? feature
+        await this.autopilot.reconcileManualContinue(workspace, plan.id, feature.id, oldSessionId, sessionId, { planDir, auto: options.auto === true })
         return {
           ok: true,
           already: false,
@@ -1038,14 +1111,19 @@ export class DplanService {
       await writeJsonAtomic(launchesFile, launches).catch(() => {})
       return { ok: false, text: 'Новый чат оказался уже использован; продолжение не отправлено.', sessionId }
     }
-    launch.state = 'failed'
+    launch.state = confirmationMissing || !commandError ? 'unconfirmed' : 'failed'
     launch.error = commandError || 'dspec не подтвердил привязку спеки в новом чате'
-    launch.failedAt = nowIso()
+    if (launch.state === 'unconfirmed') launch.unconfirmedAt = nowIso()
+    else launch.failedAt = nowIso()
     launches[feature.id] = launch
     await writeJsonAtomic(launchesFile, launches).catch(() => {})
     return {
       ok: false,
-      text: commandError || 'Новый чат создан, но dspec не подтвердил привязку спеки; повторите продолжение явно.',
+      code: launch.state === 'unconfirmed' ? 'continue-unconfirmed' : 'continue-failed',
+      text: commandError
+        || (bindingConfirmed
+          ? 'dspec вернул типизированный binding, но указатель .dspec/sessions не подтвердил привязку; состояние auto не изменено, повтор использует этот же чат.'
+          : 'Новый чат создан, но dspec не подтвердил привязку спеки типизированным specId/sessionId или указателем; состояние auto не изменено, повтор использует этот же чат.'),
       sessionId,
     }
   }
@@ -1148,7 +1226,38 @@ export class DplanService {
     if (event?.type === 'plan/mode' && event?.data?.active === false) {
       await this.handlePlanModeInactive(sessionId, workspace)
     }
-    if (['command/done', 'turn/end', 'tool/result'].includes(event?.type)) {
+    if (event?.type === 'command/run') {
+      const name = String(event?.data?.name ?? '').replace(/^\//u, '')
+      const args = String(event?.data?.args ?? '').trim()
+      const gate = parseDspecGateCommand(name, args)
+      const origin = this.autoCommandInFlight.get(`${sessionId}\u0000${name}\u0000${args}`) > 0 ? 'auto' : 'manual'
+      if (event?.data?.commandId) {
+        this.commandOrigins.set(String(event.data.commandId), { origin, gate, at: Date.now() })
+        if (this.commandOrigins.size > 200) {
+          const oldest = [...this.commandOrigins.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+          if (oldest) this.commandOrigins.delete(oldest[0])
+        }
+      }
+      return
+    }
+    if (event?.type === 'command/done') {
+      const commandId = String(event?.data?.commandId ?? '')
+      const seen = commandId ? this.commandOrigins.get(commandId) : null
+      if (commandId) this.commandOrigins.delete(commandId)
+      if (seen?.origin === 'manual' && seen.gate && event?.data?.kind === 'success' && !this.manualCommandsCounted.has(commandId)) {
+        this.manualCommandsCounted.add(commandId)
+        if (this.manualCommandsCounted.size > 500) {
+          const first = this.manualCommandsCounted.values().next().value
+          if (first) this.manualCommandsCounted.delete(first)
+        }
+        await this.recordManualGate(workspace, sessionId, seen.gate)
+      }
+    }
+    if (isTransportRetry(event)) {
+      await this.recordTransportRetry(workspace, sessionId, event)
+      return
+    }
+    if (['command/done', 'turn/end'].includes(event?.type)) {
       try {
         const plans = await listPlans(workspace, { planDir: this.config.planDir })
         for (const entry of plans) {
@@ -1160,6 +1269,41 @@ export class DplanService {
         // status sync is best-effort
       }
     }
+  }
+
+  async recordManualGate(workspace, sessionId, gate) {
+    let plans
+    try { plans = await listPlans(workspace, { planDir: this.config.planDir }) } catch { return false }
+    for (const entry of plans) {
+      if (entry.error) continue
+      const plan = await loadPlan(workspace, entry.id, { planDir: this.config.planDir }).catch(() => null)
+      if (!plan || !plan.features.some((feature) => feature.spec?.sessionId === sessionId)) continue
+      return this.autopilot.withControl(workspace, plan.id, this.config.planDir, async () => {
+        const current = await loadPlan(workspace, plan.id, { planDir: this.config.planDir })
+        const state = await readAutoState(workspace, this.config.planDir, current)
+        state.gates.manual[gate] = (Number(state.gates.manual[gate]) || 0) + 1
+        await writeAutoState(workspace, this.config.planDir, current, state)
+        return true
+      })
+    }
+    return false
+  }
+
+  async recordTransportRetry(workspace, sessionId, event) {
+    let plans
+    try { plans = await listPlans(workspace, { planDir: this.config.planDir }) } catch { return false }
+    for (const entry of plans) {
+      if (entry.error) continue
+      const plan = await loadPlan(workspace, entry.id, { planDir: this.config.planDir }).catch(() => null)
+      const feature = plan?.features.find((item) => item.spec?.sessionId === sessionId)
+      if (!plan || !feature) continue
+      await this.autopilot.recordTransportRetry(workspace, plan.id, feature.id, sessionId, {
+        planDir: this.config.planDir,
+        at: Number.isFinite(Number(event?.time)) ? Number(event.time) : Date.now(),
+      })
+      return true
+    }
+    return false
   }
 
   async featureSessionState(workspace, feature, options = {}) {
@@ -1206,6 +1350,20 @@ export class DplanService {
     return await this.runDspecCommand(agent, command, kind, options.signal)
   }
 
+  async runSafeAutoAction(workspace, feature, autoAction, options = {}) {
+    if (autoAction?.id !== 'project-refresh'
+      || autoAction?.command !== '/dspec project refresh'
+      || autoAction.safe !== true) {
+      return { ok: false, text: 'разрешено только безопасное действие project-refresh: /dspec project refresh' }
+    }
+    const protocol = inspectDspecProtocol(this.ctx)
+    if (!protocol.ok) return { ok: false, manual: true, text: protocolManualText(protocol) }
+    const sid = feature.spec?.sessionId
+    const agent = this.ctx?.agents?.get?.(sid)
+    if (!agent) return { ok: false, text: 'сессия фичи не активна в Host' }
+    return await this.runDspecCommand(agent, '/dspec project refresh', 'project-refresh', options.signal)
+  }
+
   async panelSnapshot(sessionId, options = {}) {
     const agent = this.ctx?.agents?.get?.(sessionId)
     if (!agent) return { bound: false }
@@ -1216,6 +1374,28 @@ export class DplanService {
     try {
       const info = await this.statusesDetailed(workspace, plan.id, { planDir })
       const auto = await readAutoState(workspace, planDir, plan)
+      const advisories = []
+      for (const feature of info.plan.features) {
+        const raw = info.statuses[feature.id]?.raw
+        if (!raw) continue
+        const key = refreshKeyOf(raw)
+        const handled = key ? (await projectRefreshState(workspace, planDir, key))?.state === 'ok' : false
+        for (const item of evaluateGate(raw, normalizeDspecStage(raw.stage)).advisories) {
+          advisories.push({ featureId: feature.id, ...item, handled })
+        }
+      }
+      const attentive = Object.entries(auto.runs)
+        .filter(([, run]) => run && (run.state === 'waiting_human' || run.state === 'error'))
+        .map(([featureId, run]) => ({
+          featureId,
+          state: run.state,
+          parkCode: run.parkCode ?? '',
+          parkKind: parkKindOf(run),
+          parkKinds: run.parkKinds ?? [],
+          reason: run.parkedReason ?? '',
+          action: operatorActionFor(run, featureId),
+          parkedAt: run.parkedAt ?? '',
+        }))
       return {
         bound: true,
         planId: info.plan.id,
@@ -1230,17 +1410,19 @@ export class DplanService {
         waitingHuman: Object.values(auto.runs).filter((run) => run?.state === 'waiting_human').length,
         errors: Object.values(auto.runs).filter((run) => run?.state === 'error').length,
         gates: auto.gates,
-        requiresHuman: Object.entries(auto.runs)
-          .filter(([, run]) => run && (run.state === 'waiting_human' || run.state === 'error'))
-          .map(([featureId, run]) => ({
-            featureId,
-            state: run.state,
-            parkCode: run.parkCode ?? '',
-            reason: run.parkedReason ?? '',
-            action: operatorActionFor(run, featureId),
-            parkedAt: run.parkedAt ?? '',
-          })),
+        parks: auto.gates?.parks ?? { g1: 0, g2: 0 },
+        parkSummary: auto.parks ?? { total: 0, byKind: {}, byCode: {} },
+        advisories,
+        activeParks: attentive.filter((item) => item.state === 'waiting_human'),
+        requiresHuman: attentive,
+        transport: auto.transport ?? { total: 0, byFeature: {}, bySession: {}, recent: [] },
+        parallelism: {
+          maxParallelFeatures: this.config.maxParallelFeatures,
+          profile: this.config.maxParallelFeatures === 2 ? 'speed-first' : 'cost-first',
+        },
+        stopReason: auto.stopReason ?? '',
         pausedReason: auto.pausedReason ?? '',
+        stopAction: operatorActionForStop(auto.stopReason),
         supervisor: auto.controllerSessionId ?? null,
       }
     } catch (error) {
@@ -1255,7 +1437,13 @@ export class DplanService {
     if (!record) throw new Error('dplan_plan: не найдено активное редакторство плана')
     const plan = await loadPlan(workspace, record.planId, { planDir: record.planDir })
     const sessionId = sessionIdOf(agent)
-    const progress = this.planningProgress.get(sessionId) ?? { mutationsSinceRequirement: 0, lastValidatedRevision: null }
+    const progress = this.planningProgress.get(sessionId) ?? {
+      mutationsSinceRequirement: 0,
+      contentEdits: 0,
+      lastValidatedRevision: null,
+      lastValidatedDigest: '',
+    }
+    progress.contentEdits ??= progress.mutationsSinceRequirement ?? 0
     this.planningProgress.set(sessionId, progress)
     const action = input?.action
     if (!action || action === 'get') {
@@ -1266,15 +1454,23 @@ export class DplanService {
       return JSON.stringify({ plan: this.planSummary(plan), valid: true })
     }
     if (action === 'validate') {
-      validatePlan(plan)
       const scope = input?.featureId ? [resolveFeature(plan, input.featureId).id] : []
       const scopeKey = scope.join(',')
-      if (progress.lastValidatedRevision === plan.revision && progress.lastValidatedScope === scopeKey) {
-        return JSON.stringify({ valid: true, unchanged: true, revision: plan.revision })
+      const digest = planDigest(plan)
+      if (progress.lastValidatedRevision === plan.revision
+        && progress.lastValidatedDigest === digest
+        && progress.lastValidatedScope === scopeKey) {
+        return JSON.stringify({ valid: true, unchanged: true, revision: plan.revision, budget: planBudget(plan) })
       }
+      validatePlan(plan)
       progress.lastValidatedRevision = plan.revision
+      progress.lastValidatedDigest = digest
       progress.lastValidatedScope = scopeKey
-      return JSON.stringify({ valid: true, revision: plan.revision, readiness: this.scopedReadiness(planReadiness(plan), scope) })
+      return JSON.stringify({ valid: true, revision: plan.revision, readiness: this.scopedReadiness(planReadiness(plan), scope), budget: planBudget(plan) })
+    }
+    const contentActions = new Set(['set_meta', 'upsert_stage', 'upsert_feature', 'remove_feature'])
+    if (contentActions.has(action) && progress.contentEdits >= PLAN_REVISION_BUDGET) {
+      throw new Error(`бюджет правок плана исчерпан (${PLAN_REVISION_BUDGET}); представьте текущий план на Approve, а новое требование зафиксируйте через record_decision`)
     }
     const options = { planDir: record.planDir }
     let result
@@ -1290,9 +1486,12 @@ export class DplanService {
     } else throw new Error(`неизвестное действие dplan_plan: ${action}`)
     await this.sync(workspace, result.id, options).catch(() => {})
     const requirementActions = new Set(['record_decision', 'set_open_questions', 'mark_clarified'])
-    if (requirementActions.has(action)) progress.mutationsSinceRequirement = 0
-    else if (['upsert_feature', 'remove_feature', 'upsert_stage'].includes(action)) progress.mutationsSinceRequirement += 1
+    const revised = result.revision !== plan.revision
+    if (requirementActions.has(action)) progress.contentEdits = 0
+    else if (contentActions.has(action) && revised) progress.contentEdits += 1
+    progress.mutationsSinceRequirement = progress.contentEdits
     progress.lastValidatedRevision = null
+    progress.lastValidatedDigest = ''
     const changed = action === 'upsert_feature'
       ? result.features.find((feature) => feature.id === input.id)?.id ?? result.features.at(-1)?.id
       : action === 'upsert_stage'
@@ -1304,8 +1503,9 @@ export class DplanService {
       revision: result.revision,
       changed: { action, id: changed },
       readiness,
+      budget: readiness.budget,
     }
-    if (progress.mutationsSinceRequirement >= 3) response.approveRecommended = true
+    if (progress.contentEdits >= 3) response.approveRecommended = true
     return JSON.stringify(response)
   }
 
@@ -1314,7 +1514,7 @@ export class DplanService {
     const inScope = (item) => !item.featureId || featureIds.includes(item.featureId)
     const errors = readiness.errors.filter(inScope)
     const warnings = readiness.warnings.filter(inScope)
-    return { ok: errors.length === 0, errors, warnings }
+    return { ok: errors.length === 0, errors, warnings, budget: readiness.budget }
   }
 
   featureSummary(feature) {
@@ -1328,6 +1528,7 @@ export class DplanService {
       outOfScope: feature.outOfScope,
       dependencies: feature.dependencies,
       doneWhen: feature.doneWhen,
+      doneWhenCount: feature.doneWhen.length,
       openQuestions: feature.openQuestions ?? [],
       clarificationsReviewedAt: feature.clarificationsReviewedAt ?? null,
       spec: feature.spec,
@@ -1353,7 +1554,9 @@ export class DplanService {
         order: feature.order,
         dependencies: feature.dependencies,
         hasSpec: Boolean(feature.spec),
+        doneWhenCount: feature.doneWhen.length,
       })),
+      budget: planBudget(plan),
     }
   }
 

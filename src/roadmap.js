@@ -2,6 +2,7 @@ import { appendFile, mkdir, readFile, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { withFileLock, withLock } from './lock.js'
 import { countStatuses, progressOf, statusLabel } from './status.js'
+import { planBudget } from './plan-budget.js'
 import {
   ensureString,
   ensureStringArray,
@@ -220,14 +221,8 @@ export function planReadiness(plan) {
       errors.push({ code: 'clarification-not-reviewed', featureId: feature.id, message: 'уточнения по фиче ещё не проверены' })
     }
   }
-  const size = plan.size ?? 'auto'
-  const limit = size === 'small' ? 4 : size === 'medium' ? 6 : null
-  if (limit !== null && plan.features.length > limit) {
-    warnings.push({
-      code: 'plan-budget-size',
-      message: `объём плана (${plan.features.length} фич) превышает бюджет ${size} (${limit}); объедините фичи или выберите больший size`,
-    })
-  }
+  const budget = planBudget(plan)
+  for (const issue of budget.issues) errors.push(issue)
   const otherFeatures = plan.features
   for (const feature of plan.features) {
     const others = otherFeatures.filter((item) => item.id !== feature.id)
@@ -273,7 +268,7 @@ export function planReadiness(plan) {
     }
   }
   if (plan.features.length === 0) errors.push({ code: 'no-features', message: 'в плане пока нет фич' })
-  return { ok: errors.length === 0, errors, warnings }
+  return { ok: errors.length === 0, errors, warnings, budget }
 }
 
 function isSafeRelativeSpec(value) {
@@ -728,24 +723,41 @@ export async function readAutoState(workspace, planDir, plan) {
     autoReturn: false,
     generation: 0,
     pendingAction: null,
+    pausedReason: '',
+    stopReason: '',
     queue: [],
     runs: {},
     gates: {
       auto: { build: 0, accept: 0 },
       manual: { g1: 0, g2: 0 },
+      parks: { g1: 0, g2: 0 },
     },
+    parks: { total: 0, byKind: {}, byCode: {} },
+    transport: { total: 0, byFeature: {}, bySession: {}, recent: [] },
   }
   const result = { ...base, ...(state ?? {}) }
   result.gates = {
     auto: { ...base.gates.auto, ...(state?.gates?.auto ?? {}) },
     manual: { ...base.gates.manual, ...(state?.gates?.manual ?? {}) },
+    parks: { ...base.gates.parks, ...(state?.gates?.parks ?? {}) },
+  }
+  result.parks = {
+    total: Number(state?.parks?.total) || 0,
+    byKind: { ...(state?.parks?.byKind ?? {}) },
+    byCode: { ...(state?.parks?.byCode ?? {}) },
+  }
+  result.transport = {
+    total: Number(state?.transport?.total) || 0,
+    byFeature: { ...(state?.transport?.byFeature ?? {}) },
+    bySession: { ...(state?.transport?.bySession ?? {}) },
+    recent: Array.isArray(state?.transport?.recent) ? [...state.transport.recent] : [],
   }
   return result
 }
 
 export async function writeAutoState(workspace, planDir, plan, state) {
   const file = path.join(planDirOf(workspace, planDir, plan), '.dplan', 'auto.json')
-  await writeJsonAtomic(file, { ...state, schemaVersion: 2 })
+  await writeJsonAtomic(file, { ...state, schemaVersion: 3 })
   return state
 }
 

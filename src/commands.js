@@ -110,9 +110,14 @@ export function registerCommands(ctx, service) {
           return { kind: result.ok ? 'success' : 'error', text: result.text }
         }
         if (command === 'continue') {
-          const plan = await service.resolvePlanForSession(workspace, sessionId)
-          if (!plan) return { kind: 'error', text: 'Сессия не привязана к плану.' }
           if (!rest) return { kind: 'error', text: 'Укажите ID фичи: /dplan continue <PPP-NNN-slug>' }
+          let plan = await service.resolvePlanForSession(workspace, sessionId)
+          if (!plan) {
+            const located = await service.resolvePlanForContinue(workspace, rest)
+            if (!located.ok) return { kind: 'error', text: located.text }
+            plan = located.plan
+            await service.bindPlan(workspace, plan.id, sessionId)
+          }
           const result = await service.continueFeature(workspace, plan.id, rest)
           return { kind: result.ok ? 'success' : 'error', text: result.text }
         }

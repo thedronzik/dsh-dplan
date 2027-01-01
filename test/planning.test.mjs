@@ -78,6 +78,8 @@ test('readiness мутации и validate с featureId не смешивают 
   const again = await call({ action: 'validate', featureId: idB })
   assert.equal(again.unchanged, true)
   assert.equal(again.readiness, undefined)
+  assert.equal(again.revision, scoped.revision)
+  assert.equal(again.budget.limits.maxFeatures, 4)
   const full = await call({ action: 'validate' })
   assert.equal(full.unchanged, undefined)
   assert.equal(full.readiness.errors.some((item) => item.featureId === idA && item.code === 'open-question'), true)
@@ -112,4 +114,31 @@ test('промпт планирования не содержит карточе
   assert.doesNotMatch(prompt, /Секретная фича/u)
   assert.doesNotMatch(prompt, /секретный критерий/u)
   assert.equal(prompt, PLANNING_POLICY)
+})
+
+test('шестая правка проходит, седьмая требует Approve или нового требования; no-op не тратит бюджет', async (t) => {
+  const { call } = await setup(t)
+  const first = await call({ action: 'upsert_feature', ...featureInput({ title: 'Первая' }) })
+  const repeated = await call({
+    action: 'upsert_feature',
+    id: first.changed.id,
+    ...featureInput({ title: 'Первая' }),
+  })
+  assert.equal(repeated.revision, first.revision)
+  for (let index = 2; index <= 6; index += 1) {
+    await call({ action: 'upsert_feature', ...featureInput({ title: `Фича ${index}` }) })
+  }
+  await assert.rejects(
+    () => call({ action: 'upsert_feature', ...featureInput({ title: 'Седьмая' }) }),
+    /бюджет правок/u,
+  )
+  await call({
+    action: 'record_decision',
+    text: 'Добавить седьмой пользовательский результат',
+    source: 'user',
+    evidence: 'новое требование пользователя',
+    featureIds: [],
+  })
+  const allowed = await call({ action: 'upsert_feature', ...featureInput({ title: 'Седьмая' }) })
+  assert.equal(allowed.ok, true)
 })

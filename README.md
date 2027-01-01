@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/thedronzik/dsh-dplan/releases"><img alt="version" src="https://img.shields.io/badge/version-0.3.0-4d6bfe?style=flat-square"></a>
+  <a href="https://github.com/thedronzik/dsh-dplan/releases"><img alt="version" src="https://img.shields.io/badge/version-0.4.0-4d6bfe?style=flat-square"></a>
   <a href="./LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-39d3c3?style=flat-square"></a>
   <img alt="DSH" src="https://img.shields.io/badge/DSH-0.4.x-6b7fa8?style=flat-square">
-  <a href="CHANGELOG.md"><img alt="changelog" src="https://img.shields.io/badge/changelog-0.3.0-6b7fa8?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="changelog" src="https://img.shields.io/badge/changelog-0.4.0-6b7fa8?style=flat-square"></a>
 </p>
 
 # dsh-dplan
@@ -33,7 +33,7 @@ dsh-dplan не заменяет dspec, планировщик DSH (`/plan`, `/to
 
 | Эффект | Правила |
 |---|---|
-| **Ограничивает** | Жёсткий allowlist инструментов в managed-планировании; План меняется только валидируемым инструментом; Один редактор и поколение захвата; Авторежим только по явной команде; Авто-арбитр отвечает только по основанию плана; Ручной режим и смена одобрения доминируют; PROJECT.md не дублируется в dplan; Совместимость с dspecProtocol проверяется в runtime; Состояние dspec меняют только разрешённые команды по статусу; request.md и маркер dplan остаются нетронутыми |
+| **Ограничивает** | Жёсткий allowlist инструментов в managed-планировании; План меняется только валидируемым инструментом; Один редактор и поколение захвата; Авторежим только по явной команде; Авто-арбитр отвечает только по основанию плана; Ручной режим и смена одобрения доминируют; Параллельность, лимиты действий и DSH TRANSPORT разделены; PROJECT.md не дублируется в dplan; Совместимость с dspecProtocol проверяется в runtime; Состояние dspec меняют только разрешённые команды по статусу; request.md и маркер dplan остаются нетронутыми |
 | **Усиливает** | Одобрение привязано к ревизии и готовности; Автономные гейты только по чистому статусу и совместимому протоколу; Нечитаемая сессия восстанавливается новым чистым чатом; Причинная пауза и возобновление; Запуск фичи идемпотентен; Зафиксированная логика не расходится с кодом |
 | **Направляет** | Уточнения разделяют продукт и технику; Объём и ревизии планирования ограничены бюджетом; Отдельные чистые чаты для новой работы и продолжения |
 

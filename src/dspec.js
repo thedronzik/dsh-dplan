@@ -322,6 +322,7 @@ export function dspecCommandKind(line) {
   if (typeof line !== 'string') return null
   if (line === DSPEC_BUILD_COMMAND) return 'build'
   if (line === DSPEC_ACCEPT_COMMAND) return 'accept'
+  if (line === '/dspec project refresh') return 'project-refresh'
   if (line.startsWith('/dspec new ') && line.trim().length > '/dspec new'.length) return 'new'
   const continued = /^\/dspec continue ([^\r\n]+)$/u.exec(line)
   if (continued && continued[1] === continued[1].trim() && continued[1] !== '') return 'continue'
